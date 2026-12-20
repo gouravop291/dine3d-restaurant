@@ -119,6 +119,10 @@ function sanitizeState(raw: Partial<AppState> | null | undefined): AppState {
   };
 }
 
+function stripUndefined<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
 function firebaseList<T>(val: unknown): T[] {
   if (!val) return [];
   if (Array.isArray(val)) return val.filter(Boolean) as T[];
@@ -176,7 +180,7 @@ class SyncService {
           (snapshot) => {
             const val = snapshot.val() as Partial<Record<keyof AppState, unknown>> | null;
             if (!val) {
-              void set(rootRef, this.state);
+              void set(rootRef, stripUndefined(this.state)).catch(() => {});
               return;
             }
             this.state = sanitizeState({
@@ -283,7 +287,7 @@ class SyncService {
     this.state = next;
     safeStorageSet(STORAGE_KEY, next);
     if (this.mode === 'LIVE' && this.db) {
-      void set(ref(this.db, FB_ROOT), next).catch(() => {
+      void set(ref(this.db, FB_ROOT), stripUndefined(next)).catch(() => {
         // Keep local copy for offline queue
       });
     } else {

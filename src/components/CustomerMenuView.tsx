@@ -951,6 +951,80 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
       </div>
 
       {/* Instamart-Style Order Success Overlay */}
+      {/* Reserve Table & Pre-Order Modal */}
+      {reserveOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+          <div className="w-full max-w-sm rounded-3xl border border-indigo-500/40 bg-[#141922] p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <strong className="text-sm text-white">Reserve Table &amp; Pre-Order</strong>
+              <button
+                type="button"
+                onClick={() => setReserveOpen(false)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <input
+              value={resName}
+              onChange={(e) => setResName(e.target.value)}
+              placeholder="Your Name"
+              className="w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2 text-xs text-white"
+            />
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                value={resPhone}
+                onChange={(e) => setResPhone(e.target.value)}
+                placeholder="Mobile Number"
+                className="rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2 text-xs text-white"
+              />
+              <input
+                type="number"
+                min={1}
+                max={20}
+                value={resSize}
+                onChange={(e) => setResSize(Number(e.target.value))}
+                placeholder="Guests"
+                className="rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2 text-xs text-white"
+              />
+            </div>
+            <input
+              value={resSlot}
+              onChange={(e) => setResSlot(e.target.value)}
+              placeholder="Date & Time Slot"
+              className="w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2 text-xs text-white"
+            />
+            <input
+              value={resNote}
+              onChange={(e) => setResNote(e.target.value)}
+              placeholder="Optional pre-order note (e.g. 2 Paneer Tikka)"
+              className="w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2 text-xs text-white"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                if (!resName.trim()) return;
+                syncService.addReservation({
+                  name: resName,
+                  phone: resPhone,
+                  partySize: resSize,
+                  slotLabel: resSlot,
+                  preOrderNote: resNote,
+                });
+                setReserveOpen(false);
+                setResName('');
+                setResPhone('');
+                setResNote('');
+                flashToast('Table reservation sent to Cashier desk!');
+              }}
+              className="w-full rounded-xl bg-indigo-500 py-2.5 text-xs font-extrabold text-white cursor-pointer"
+            >
+              Confirm Reservation Request
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* AI Dish Matcher Modal */}
       {matcherOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
