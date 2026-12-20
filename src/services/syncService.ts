@@ -86,18 +86,57 @@ function sanitizeState(raw: Partial<AppState> | null | undefined): AppState {
           ? raw.settings.branches
           : base.settings.branches,
     },
-    menu: Array.isArray(raw.menu) && raw.menu.length > 0 ? raw.menu : base.menu,
-    orders: Array.isArray(raw.orders) ? raw.orders : [],
+    menu: Array.isArray(raw.menu) && raw.menu.length > 0
+      ? raw.menu.filter(Boolean).map((m) => ({
+          ...m,
+          layerNames: Array.isArray(m.layerNames) ? m.layerNames : [],
+          customizations: Array.isArray(m.customizations) ? m.customizations : [],
+          dietaryTags: Array.isArray(m.dietaryTags) ? m.dietaryTags : [],
+          allergens: Array.isArray(m.allergens) ? m.allergens : [],
+          recipe: Array.isArray(m.recipe) ? m.recipe : [],
+        }))
+      : base.menu,
+    orders: Array.isArray(raw.orders)
+      ? raw.orders.filter(Boolean).map((o) => ({
+          ...o,
+          items: Array.isArray(o.items)
+            ? o.items.filter(Boolean).map((i) => ({
+                ...i,
+                selectedCustomizations: Array.isArray(i.selectedCustomizations) ? i.selectedCustomizations : [],
+              }))
+            : [],
+        }))
+      : [],
     bills: Array.isArray(raw.bills)
-      ? raw.bills.map((b) => ({
+      ? raw.bills.filter(Boolean).map((b) => ({
           ...b,
+          orderIds: Array.isArray(b.orderIds) ? b.orderIds : [],
+          items: Array.isArray(b.items)
+            ? b.items.filter(Boolean).map((i) => ({
+                ...i,
+                selectedCustomizations: Array.isArray(i.selectedCustomizations) ? i.selectedCustomizations : [],
+              }))
+            : [],
+          partialPayments: Array.isArray(b.partialPayments) ? b.partialPayments : [],
           tipAmount: b.tipAmount ?? 0,
           discountAmount: b.discountAmount ?? 0,
           billRequested: b.billRequested ?? false,
         }))
       : [],
     tableRequests: Array.isArray(raw.tableRequests) ? raw.tableRequests : [],
-    groupCarts: raw.groupCarts && typeof raw.groupCarts === 'object' ? raw.groupCarts : {},
+    groupCarts: raw.groupCarts && typeof raw.groupCarts === 'object'
+      ? Object.fromEntries(
+          Object.entries(raw.groupCarts).map(([k, list]) => [
+            k,
+            Array.isArray(list)
+              ? list.filter(Boolean).map((ci) => ({
+                  ...ci,
+                  selectedCustomizations: Array.isArray(ci.selectedCustomizations) ? ci.selectedCustomizations : [],
+                }))
+              : [],
+          ])
+        )
+      : {},
     reviews: Array.isArray(raw.reviews) ? raw.reviews : [],
     loyaltyAccounts: Array.isArray(raw.loyaltyAccounts) ? raw.loyaltyAccounts : [],
     waitlist: Array.isArray(raw.waitlist) ? raw.waitlist : [],
