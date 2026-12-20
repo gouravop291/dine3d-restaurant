@@ -133,10 +133,9 @@ function firebaseList<T>(val: unknown): T[] {
 }
 
 function getFirebaseConfig() {
-  const dbUrl = import.meta.env.VITE_FIREBASE_DATABASE_URL as string | undefined;
-  const apiKey = import.meta.env.VITE_FIREBASE_API_KEY as string | undefined;
-  const projectId = import.meta.env.VITE_FIREBASE_PROJECT_ID as string | undefined;
-  if (!dbUrl || !apiKey || !projectId) return null;
+  const dbUrl = (import.meta.env.VITE_FIREBASE_DATABASE_URL as string | undefined) || 'https://d-food-ecdbc-default-rtdb.firebaseio.com';
+  const apiKey = (import.meta.env.VITE_FIREBASE_API_KEY as string | undefined) || 'AIzaSyBFUnf9ganigQDJZFUrfTU3kLT56_ZEASU';
+  const projectId = (import.meta.env.VITE_FIREBASE_PROJECT_ID as string | undefined) || 'd-food-ecdbc';
   return {
     apiKey,
     authDomain: (import.meta.env.VITE_FIREBASE_AUTH_DOMAIN as string | undefined) || undefined,
