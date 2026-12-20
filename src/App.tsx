@@ -26,6 +26,22 @@ function parseLocation() {
   return { path, tableNumber };
 }
 
+type LockedRole = 'customer' | 'kitchen' | 'cashier' | 'owner' | 'terminal' | null;
+
+function getLockedRole(): LockedRole {
+  const raw = (import.meta.env.VITE_APP_ROLE as string | undefined)?.trim().toLowerCase();
+  if (
+    raw === 'customer' ||
+    raw === 'kitchen' ||
+    raw === 'cashier' ||
+    raw === 'owner' ||
+    raw === 'terminal'
+  ) {
+    return raw;
+  }
+  return null;
+}
+
 const LANG_ORDER: Language[] = ['en', 'hinglish', 'hi'];
 const LANG_LABEL: Record<Language, string> = {
   en: 'EN',
@@ -41,6 +57,7 @@ export function App() {
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const syncMode = syncService.getMode();
+  const lockedRole = getLockedRole();
 
   useEffect(() => {
     const unsubscribe = syncService.subscribe((next) => setState(next));
@@ -61,6 +78,7 @@ export function App() {
   }, []);
 
   const navigate = (to: string) => {
+    if (lockedRole) return;
     try {
       window.history.pushState({}, '', to);
       setRoute(parseLocation());
@@ -78,20 +96,21 @@ export function App() {
   const activeOrdersCount = state.orders.filter(
     (o) => o.status === 'NEW' || o.status === 'IN_PROCESS'
   ).length;
-  const openBillsCount = state.bills.filter((b) => b.status === 'OPEN').length;
+  const openBillsCount = state.bills.filter((b) => b.status === 'OPEN' && b.billRequested).length;
   const activeBranch =
     state.settings.branches.find((b) => b.id === state.settings.activeBranchId) ??
     state.settings.branches[0];
   const accentHex = BRAND_ACCENT_HEX[state.settings.brandAccent] ?? '#F59E0B';
 
-  const isMenu = route.path.startsWith('/menu');
-  const isKitchen = route.path.startsWith('/kitchen');
-  const isCashier = route.path.startsWith('/cashier');
-  const isOwner = route.path.startsWith('/owner') || route.path.startsWith('/admin');
-  const isTerminal = route.path.startsWith('/terminal');
-  const isPortal = !isMenu && !isKitchen && !isCashier && !isOwner && !isTerminal;
+  const isMenu = lockedRole ? lockedRole === 'customer' : route.path.startsWith('/menu');
+  const isKitchen = lockedRole ? lockedRole === 'kitchen' : route.path.startsWith('/kitchen');
+  const isCashier = lockedRole ? lockedRole === 'cashier' : route.path.startsWith('/cashier');
+  const isOwner = lockedRole
+    ? lockedRole === 'owner'
+    : route.path.startsWith('/owner') || route.path.startsWith('/admin');
+  const isTerminal = lockedRole ? lockedRole === 'terminal' : route.path.startsWith('/terminal');
+  const isPortal = !lockedRole && !isMenu && !isKitchen && !isCashier && !isOwner && !isTerminal;
 
-  // Each role gets its own distinct website identity header (no shared cross-role tab bar)
   const roleHeader = isMenu
     ? {
         title: state.settings.name,
@@ -163,7 +182,9 @@ export function App() {
               <p className="truncate text-sm font-extrabold tracking-tight text-white">
                 {roleHeader.title}
               </p>
-              <p className="truncate text-[10px] font-medium text-slate-400">{roleHeader.subtitle}</p>
+              <p className="truncate text-[10px] font-medium text-slate-400">
+                {roleHeader.subtitle}
+              </p>
             </div>
           </div>
 
@@ -204,7 +225,7 @@ export function App() {
               </button>
             )}
 
-            {!isPortal && (
+            {!isPortal && !lockedRole && (
               <button
                 type="button"
                 onClick={() => navigate('/')}

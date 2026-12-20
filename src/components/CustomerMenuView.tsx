@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { QRCodeSVG } from 'qrcode.react';
 import {
   AlarmClock,
   Banknote,
@@ -21,19 +22,25 @@ import {
   ShoppingBag,
   Smartphone,
   Sparkles,
+  Star,
+  Tag,
   Users,
   Volume2,
   X,
 } from 'lucide-react';
 import {
   BRAND_ACCENT_HEX,
+  DEFAULT_COMBOS,
   type AppState,
   type CustomizationOption,
+  type DietaryTag,
   type Language,
   type MenuCategory,
   type MenuItem,
   type Order,
+  type OrderType,
   type PaymentMethod,
+  type SpicePreference,
   type TableRequestType,
 } from '../types';
 import { FoodViewer3D } from './FoodViewer3D';
@@ -42,6 +49,7 @@ import { BurgerCatchGame } from './BurgerCatchGame';
 import { SpinWheelModal } from './SpinWheelModal';
 import { syncService } from '../services/syncService';
 import {
+  buildUpiUri,
   calculateBillTotals,
   formatCountdown,
   formatINR,
@@ -112,6 +120,25 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState<'All' | MenuCategory>('All');
   const [vegOnly, setVegOnly] = useState(false);
+  const [dietFilter, setDietFilter] = useState<DietaryTag | null>(null);
+  const [orderType, setOrderType] = useState<OrderType>('DINE_IN');
+  const [spicePref, setSpicePref] = useState<SpicePreference>('Medium');
+  const [splitPeople, setSplitPeople] = useState(1);
+  const [loyaltyBirthday, setLoyaltyBirthday] = useState('');
+  const [reserveOpen, setReserveOpen] = useState(false);
+  const [resName, setResName] = useState('');
+  const [resPhone, setResPhone] = useState('');
+  const [resSize, setResSize] = useState(2);
+  const [resSlot, setResSlot] = useState('Tonight, 8:00 PM');
+  const [resNote, setResNote] = useState('');
+  const [matcherOpen, setMatcherOpen] = useState(false);
+  const [matchSpice, setMatchSpice] = useState<'mild' | 'spicy'>('mild');
+  const [matchBudget, setMatchBudget] = useState<number>(300);
+  const [jukeboxOpen, setJukeboxOpen] = useState(false);
+  const [newTrack, setNewTrack] = useState('');
+  const [photoWallOpen, setPhotoWallOpen] = useState(false);
+  const [photoDish, setPhotoDish] = useState('Classic Crunch Cheeseburger');
+  const [photoCaption, setPhotoCaption] = useState('');
 
   const [selectedDish, setSelectedDish] = useState<MenuItem | null>(null);
   const [selectedCustoms, setSelectedCustoms] = useState<CustomizationOption[]>([]);
@@ -127,10 +154,22 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
   });
   const [cartOpen, setCartOpen] = useState(false);
   const [waiterOpen, setWaiterOpen] = useState(false);
+  const [waitlistOpen, setWaitlistOpen] = useState(false);
+  const [wlName, setWlName] = useState('');
+  const [wlPhone, setWlPhone] = useState('');
+  const [wlSize, setWlSize] = useState(2);
+
   const [spinOpen, setSpinOpen] = useState(false);
   const [gameOpen, setGameOpen] = useState(false);
   const [listening, setListening] = useState(false);
   const [placedOrder, setPlacedOrder] = useState<Order | null>(null);
+
+  const [couponInput, setCouponInput] = useState('');
+  const [loyaltyPhoneInput, setLoyaltyPhoneInput] = useState('');
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [reviewDishId, setReviewDishId] = useState('');
+  const [reviewRating, setReviewRating] = useState(5);
+  const [reviewComment, setReviewComment] = useState('');
 
   const [preferredPayment, setPreferredPayment] = useState<PaymentMethod>('UPI');
   const [keepSoundActive, setKeepSoundActive] = useState(true);
@@ -149,18 +188,27 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
     window.setTimeout(() => setOrderToast(null), ms);
   };
 
-  // Shared live Group Table Cart from syncService
   const cart = useMemo(
     () => state.groupCarts[String(tableNumber)] ?? [],
     [state.groupCarts, tableNumber]
   );
 
-  // Dynamic Prep-Time Queue Estimator based on active kitchen orders
   const kitchenQueueCount = useMemo(
     () => state.orders.filter((o) => o.status === 'IN_PROCESS' || o.status === 'NEW').length,
     [state.orders]
   );
   const queueDelayMins = Math.min(20, kitchenQueueCount * 3);
+
+  const ratingMap = useMemo(() => {
+    const map = new Map<string, { sum: number; count: number }>();
+    for (const r of state.reviews) {
+      const prev = map.get(r.dishId) ?? { sum: 0, count: 0 };
+      prev.sum += r.rating;
+      prev.count += 1;
+      map.set(r.dishId, prev);
+    }
+    return map;
+  }, [state.reviews]);
 
   const tableOrders = useMemo(
     () =>
@@ -226,7 +274,9 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
   const filteredMenu = useMemo(() => {
     const q = search.trim().toLowerCase();
     return state.menu.filter((item) => {
-      if (vegOnly && !item.isVeg) return false;
+      if ((vegOnly || dietFilter === 'JAIN' || dietFilter === 'VEGAN') && !item.isVeg) return false;
+      if (dietFilter === 'VEGAN' && (item.category === 'Desserts' || item.preset === 'shake' || item.preset === 'paneer')) return false;
+      if (dietFilter === 'GF' && (item.preset === 'burger' || item.preset === 'pizza' || item.preset === 'momos')) return false;
       if (category !== 'All' && item.category !== category) return false;
       if (
         q &&
@@ -238,7 +288,7 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
       }
       return true;
     });
-  }, [state.menu, search, category, vegOnly]);
+  }, [state.menu, search, category, vegOnly, dietFilter]);
 
   const cartCount = useMemo(() => cart.reduce((acc, c) => acc + c.quantity, 0), [cart]);
   const cartDishIds = useMemo(() => new Set(cart.map((c) => c.dishId)), [cart]);
@@ -289,7 +339,7 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
   const openDishModal = (dish: MenuItem) => {
     setSelectedDish(dish);
     setSelectedCustoms([]);
-    setNote('');
+    setNote(dietFilter === 'JAIN' ? 'JAIN — No onion / garlic' : '');
     setQty(1);
   };
 
@@ -305,7 +355,8 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
 
   const quickAddDish = (dish: MenuItem, customNote = '') => {
     const who = guestName.trim() || 'Guest';
-    const cartKey = `${dish.id}::::${customNote}::${who}`;
+    const finalNote = customNote || (dietFilter === 'JAIN' ? 'JAIN — No onion / garlic' : '');
+    const cartKey = `${dish.id}::::${finalNote}::${who}`;
     syncService.addToGroupCart(tableNumber, {
       cartKey,
       dishId: dish.id,
@@ -313,12 +364,12 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
       unitPrice: dish.price,
       quantity: 1,
       selectedCustomizations: [],
-      note: customNote,
+      note: finalNote,
       isVeg: dish.isVeg,
       preset: dish.preset,
       addedBy: who,
     });
-    flashToast(`Added ${dish.name}${customNote ? ` (${customNote})` : ''}!`);
+    flashToast(`Added ${dish.name}${finalNote ? ` (${finalNote})` : ''}!`);
   };
 
   const handleAddToCart = () => {
@@ -339,6 +390,7 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
       quantity: qty,
       selectedCustomizations: selectedCustoms,
       note: trimmedNote,
+      spicePreference: spicePref,
       isVeg: selectedDish.isVeg,
       preset: selectedDish.preset,
       addedBy: who,
@@ -370,7 +422,7 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
         const noOnion =
           spoken.includes('bina pyaaz') ||
           spoken.includes('no onion') ||
-          spoken.includes('without onion');
+          spoken.includes('jain');
         const matched = state.menu.find(
           (m) =>
             m.inStock &&
@@ -380,7 +432,7 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
               .some((word) => word.length > 3 && spoken.includes(word))
         );
         if (matched) {
-          quickAddDish(matched, noOnion ? 'No onion / bina pyaaz' : '');
+          quickAddDish(matched, noOnion ? 'JAIN — No onion / bina pyaaz' : '');
         } else {
           flashToast(`Heard "${spoken}" — try saying Burger, Pizza, Fries, or Momos.`, 3200);
         }
@@ -406,6 +458,7 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
       tableNumber,
       cartItems: cart,
       preferredPayment,
+      orderType,
     });
     if (placed) {
       setCartOpen(false);
@@ -413,10 +466,20 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
     }
   };
 
+  const handleRequestFinalBill = () => {
+    syncService.requestBillForTable(tableNumber);
+    flashToast('Final bill sent to Cashier! Please settle at desk or wait for QR.', 3200);
+  };
+
   const handleWaiterRequest = (type: TableRequestType, label: string) => {
     syncService.addTableRequest(tableNumber, type);
     setWaiterOpen(false);
-    flashToast(`Request sent: ${label}`, 2600);
+    flashToast(
+      type === 'BILL'
+        ? 'Final bill sent to Cashier!'
+        : `Request sent: ${label}`,
+      2600
+    );
   };
 
   const handleSnooze = (orderId: string, seconds: number) => {
@@ -436,6 +499,13 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
 
   return (
     <div className="mx-auto max-w-5xl px-3 sm:px-4 pb-28 pt-4">
+      {/* Live Owner Announcement Ticker */}
+      {state.settings.announcementBanner && (
+        <div className="mb-3 rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-2 text-center text-xs font-bold text-amber-200">
+          📢 {state.settings.announcementBanner}
+        </div>
+      )}
+
       {/* Table Header & Quick Actions */}
       <div className="rounded-2xl border border-slate-800 bg-[#141922] p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -445,12 +515,65 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
                 className="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-bold text-slate-950 tabular-nums"
                 style={{ backgroundColor: accentHex }}
               >
-                Table {tableNumber}
+                {orderType === 'TAKEAWAY' ? 'Takeaway / Pickup' : `Table ${tableNumber}`}
               </span>
+              <div className="inline-flex rounded-full border border-slate-700 bg-[#0C0F14] p-0.5 text-[10px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => setOrderType('DINE_IN')}
+                  className={`rounded-full px-2 py-0.5 cursor-pointer ${
+                    orderType === 'DINE_IN' ? 'bg-amber-500 text-slate-950' : 'text-slate-400'
+                  }`}
+                >
+                  {t.dineIn}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOrderType('TAKEAWAY')}
+                  className={`rounded-full px-2 py-0.5 cursor-pointer ${
+                    orderType === 'TAKEAWAY' ? 'bg-sky-500 text-slate-950' : 'text-slate-400'
+                  }`}
+                >
+                  {t.takeaway}
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReserveOpen(true)}
+                className="rounded-full border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-0.5 text-[10px] font-bold text-indigo-300 cursor-pointer"
+              >
+                {t.reserveTable}
+              </button>
+              <button
+                type="button"
+                onClick={() => setMatcherOpen(true)}
+                className="rounded-full border border-fuchsia-500/40 bg-fuchsia-500/15 px-2.5 py-0.5 text-[10px] font-bold text-fuchsia-300 cursor-pointer"
+              >
+                ✨ Match Dish
+              </button>
+              <button
+                type="button"
+                onClick={() => setJukeboxOpen(true)}
+                className="rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-bold text-emerald-300 cursor-pointer"
+              >
+                🎵 Jukebox
+              </button>
+              <button
+                type="button"
+                onClick={() => setPhotoWallOpen(true)}
+                className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-bold text-amber-300 cursor-pointer"
+              >
+                📸 Wall ({state.photoReviews.length})
+              </button>
               <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
                 <Users className="h-3 w-3" />
                 Live Group Cart
               </span>
+              {state.settings.happyHourEnabled && (
+                <span className="rounded-full bg-fuchsia-500/20 border border-fuchsia-500/40 px-2 py-0.5 text-[10px] font-bold text-fuchsia-300">
+                  HAPPY HOUR -{state.settings.happyHourDiscountPercent}%
+                </span>
+              )}
               {kitchenQueueCount > 0 && (
                 <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[11px] font-semibold text-amber-300 tabular-nums">
                   <Clock className="h-3 w-3" />
@@ -496,26 +619,19 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
 
             <button
               type="button"
+              onClick={() => setWaitlistOpen(true)}
+              className="inline-flex items-center gap-1 rounded-xl border border-teal-500/40 bg-teal-500/15 px-2.5 py-2 text-xs font-semibold text-teal-300 hover:bg-teal-500/25 cursor-pointer"
+            >
+              Waitlist
+            </button>
+
+            <button
+              type="button"
               onClick={() => setWaiterOpen(true)}
               className="inline-flex items-center gap-1 rounded-xl border border-sky-500/40 bg-sky-500/15 px-2.5 py-2 text-xs font-semibold text-sky-300 hover:bg-sky-500 hover:text-slate-950 transition-colors cursor-pointer"
             >
               <Hand className="h-3.5 w-3.5" />
               {t.callWaiter}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setVegOnly((v) => !v)}
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
-                vegOnly
-                  ? 'border-emerald-500 bg-emerald-500/20 text-emerald-300'
-                  : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-600'
-              }`}
-            >
-              <span className="h-2.5 w-2.5 rounded-sm border border-emerald-400 flex items-center justify-center">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-              </span>
-              {t.vegOnly}
             </button>
 
             <button
@@ -536,7 +652,7 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
           </div>
         </div>
 
-        {/* Search + Guest Name Tag */}
+        {/* Search + Guest Name */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
           <div className="relative sm:col-span-2">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
@@ -557,23 +673,53 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
           />
         </div>
 
-        {/* Category Chips */}
-        <div className="flex gap-2 overflow-x-auto pb-1">
-          {CATEGORIES.map((cat) => (
+        {/* Category + Dietary Chips (Veg / Jain / Vegan / GF) */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex gap-1.5 overflow-x-auto pb-1">
+            {CATEGORIES.map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setCategory(cat)}
+                className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                  category === cat
+                    ? 'text-slate-950'
+                    : 'bg-slate-900 text-slate-300 border border-slate-800 hover:border-slate-600'
+                }`}
+                style={category === cat ? { backgroundColor: accentHex } : undefined}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex gap-1.5 ml-auto">
             <button
-              key={cat}
               type="button"
-              onClick={() => setCategory(cat)}
-              className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
-                category === cat
-                  ? 'text-slate-950'
-                  : 'bg-slate-900 text-slate-300 border border-slate-800 hover:border-slate-600'
+              onClick={() => setVegOnly((v) => !v)}
+              className={`rounded-full border px-2.5 py-1 text-[11px] font-bold cursor-pointer ${
+                vegOnly
+                  ? 'border-emerald-500 bg-emerald-500/20 text-emerald-300'
+                  : 'border-slate-700 bg-slate-900 text-slate-400'
               }`}
-              style={category === cat ? { backgroundColor: accentHex } : undefined}
             >
-              {cat}
+              {t.vegOnly}
             </button>
-          ))}
+            {(['JAIN', 'VEGAN', 'GF'] as const).map((tag) => (
+              <button
+                key={tag}
+                type="button"
+                onClick={() => setDietFilter((cur) => (cur === tag ? null : tag))}
+                className={`rounded-full border px-2.5 py-1 text-[11px] font-bold cursor-pointer ${
+                  dietFilter === tag
+                    ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                    : 'border-slate-700 bg-slate-900 text-slate-400'
+                }`}
+              >
+                {tag === 'GF' ? 'Gluten-Free' : tag}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -584,14 +730,14 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
         </div>
       )}
 
-      {/* Active Order / Open Bill Status Banner */}
+      {/* Active Order / Ready-for-Bill Banner */}
       {(activeTableOrders.length > 0 || openBill) && (
-        <button
-          type="button"
-          onClick={() => setTrackerOpen(true)}
-          className="mt-4 flex w-full items-center justify-between gap-3 rounded-2xl border border-amber-500/35 bg-gradient-to-r from-amber-500/15 via-[#141922] to-emerald-500/10 p-3.5 text-left transition-colors hover:border-amber-400 cursor-pointer"
-        >
-          <div className="flex items-center gap-3 min-w-0">
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-500/35 bg-gradient-to-r from-amber-500/15 via-[#141922] to-emerald-500/10 p-3.5">
+          <button
+            type="button"
+            onClick={() => setTrackerOpen(true)}
+            className="flex items-center gap-3 min-w-0 text-left flex-1 cursor-pointer"
+          >
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500/20 text-amber-300">
               <Receipt className="h-5 w-5" />
             </div>
@@ -601,19 +747,37 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
                 {statusLabel(activeTableOrders[0].status)}
               </p>
               <p className="truncate text-xs text-slate-400">
-                Tap to track live progress, add a tip, or view open bill
+                {openBill?.billRequested
+                  ? 'Bill sent to Cashier — ready for payment ✓'
+                  : 'Still dining — tap Ready for Bill when finished'}
               </p>
             </div>
+          </button>
+
+          <div className="flex items-center gap-2">
+            {openBill && !openBill.billRequested && (
+              <button
+                type="button"
+                onClick={handleRequestFinalBill}
+                className="rounded-xl bg-rose-500 px-3.5 py-2 text-xs font-extrabold text-white hover:bg-rose-400 cursor-pointer"
+              >
+                Ready for Bill 🧾
+              </button>
+            )}
+            {openBill && (
+              <button
+                type="button"
+                onClick={() => setTrackerOpen(true)}
+                className="rounded-xl bg-black/40 border border-white/10 px-3 py-1.5 text-sm font-bold text-white tabular-nums cursor-pointer"
+              >
+                {formatINRShort(openBill.grandTotal)}
+              </button>
+            )}
           </div>
-          {openBill && (
-            <span className="shrink-0 rounded-xl bg-black/40 border border-white/10 px-3 py-1.5 text-sm font-bold text-white tabular-nums">
-              {formatINRShort(openBill.grandTotal)}
-            </span>
-          )}
-        </button>
+        </div>
       )}
 
-      {/* Paid Receipt Confirmation Banner + WhatsApp Button */}
+      {/* Paid Receipt Confirmation Banner + Rate Dishes + WhatsApp */}
       {activeTableOrders.length === 0 && latestPaidBill && (
         <div className="mt-4 rounded-2xl border border-emerald-500/40 bg-emerald-950/35 p-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -625,26 +789,71 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
               <p className="text-xs text-emerald-300/80 tabular-nums">
                 {latestPaidBill.invoiceNumber} · {latestPaidBill.paymentMethod} ·{' '}
                 {formatINR(latestPaidBill.grandTotal)}
-                {latestPaidBill.rrn ? ` · RRN ${latestPaidBill.rrn}` : ''}
+                {latestPaidBill.loyaltyPhone
+                  ? ` · +${Math.floor(latestPaidBill.grandTotal / 100) * 5} loyalty pts`
+                  : ''}
               </p>
             </div>
           </div>
-          <a
-            href={buildWhatsAppBillUrl(latestPaidBill, state.settings)}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400"
-          >
-            <MessageCircle className="h-3.5 w-3.5" />
-            WhatsApp Bill
-          </a>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setReviewDishId(latestPaidBill.items[0]?.dishId ?? state.menu[0]?.id ?? '');
+                setReviewOpen(true);
+              }}
+              className="inline-flex items-center gap-1 rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 py-2 text-xs font-bold text-amber-200 hover:bg-amber-500/25 cursor-pointer"
+            >
+              <Star className="h-3.5 w-3.5" />
+              Rate Food
+            </button>
+            <a
+              href={buildWhatsAppBillUrl(latestPaidBill, state.settings)}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400"
+            >
+              <MessageCircle className="h-3.5 w-3.5" />
+              WhatsApp Bill
+            </a>
+          </div>
         </div>
       )}
 
       {/* Menu Grid */}
-      <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+{/* Chef's Value Combos */}
+      <div className="mt-3 flex gap-2 overflow-x-auto pb-1">
+        {DEFAULT_COMBOS.map((combo) => (
+          <button
+            key={combo.id}
+            type="button"
+            onClick={() => {
+              let added = 0;
+              for (const did of combo.dishIds) {
+                const d = state.menu.find((m) => m.id === did && m.inStock);
+                if (d) {
+                  quickAddDish(d, `Combo: ${combo.title}`);
+                  added += 1;
+                }
+              }
+              if (added > 0) flashToast(`Added ${combo.title} (${added} items)!`);
+            }}
+            className="shrink-0 inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/10 px-3 py-1.5 text-[11px] font-bold text-amber-200 hover:bg-amber-500/20 cursor-pointer"
+          >
+            <span>{combo.emoji}</span>
+            {combo.title}
+            <span className="rounded bg-emerald-500/25 px-1.5 py-0.5 text-[9px] text-emerald-300">
+              SAVE ₹{combo.discountAmount}
+            </span>
+          </button>
+        ))}
+      </div>
+
+            <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {filteredMenu.map((dish) => {
           const estPrep = dish.prepMinutes + queueDelayMins;
+          const rInfo = ratingMap.get(dish.id);
+          const avgRating = rInfo ? (rInfo.sum / rInfo.count).toFixed(1) : null;
           return (
             <button
               key={dish.id}
@@ -699,11 +908,13 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
                       />
                     </span>
                     <span className="text-[11px] font-medium text-slate-400">{dish.category}</span>
+                    {avgRating && (
+                      <span className="inline-flex items-center gap-0.5 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+                        ★ {avgRating}
+                      </span>
+                    )}
                   </div>
-                  <div
-                    className="flex items-center gap-1 text-[11px] text-slate-400 tabular-nums"
-                    title={queueDelayMins > 0 ? `Includes +${queueDelayMins}m kitchen queue` : 'Live prep estimate'}
-                  >
+                  <div className="flex items-center gap-1 text-[11px] text-slate-400 tabular-nums">
                     <Clock className="h-3 w-3" />
                     {estPrep}m
                   </div>
@@ -717,10 +928,7 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
                 </p>
 
                 <div className="mt-auto flex items-center justify-between pt-3">
-                  <span
-                    className="text-base font-bold tabular-nums"
-                    style={{ color: accentHex }}
-                  >
+                  <span className="text-base font-bold tabular-nums" style={{ color: accentHex }}>
                     {formatINRShort(dish.price)}
                   </span>
                   <div className="flex items-center gap-2">
@@ -743,6 +951,193 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
       </div>
 
       {/* Instamart-Style Order Success Overlay */}
+      {/* AI Dish Matcher Modal */}
+      {matcherOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+          <div className="w-full max-w-sm rounded-3xl border border-fuchsia-500/40 bg-[#141922] p-5 space-y-3 text-xs">
+            <div className="flex items-center justify-between">
+              <strong className="text-sm text-white">✨ What Should I Eat?</strong>
+              <button type="button" onClick={() => setMatcherOpen(false)} className="text-slate-400 cursor-pointer">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="flex gap-2">
+              {(['mild', 'spicy'] as const).map((sp) => (
+                <button
+                  key={sp}
+                  type="button"
+                  onClick={() => setMatchSpice(sp)}
+                  className={`flex-1 rounded-xl py-2 font-bold border cursor-pointer ${
+                    matchSpice === sp ? 'border-fuchsia-500 bg-fuchsia-500 text-white' : 'border-slate-700 bg-[#0C0F14] text-slate-300'
+                  }`}
+                >
+                  {sp === 'mild' ? 'Mild / Cheesy' : 'Spicy & Bold'}
+                </button>
+              ))}
+            </div>
+            <div className="flex gap-2">
+              {[250, 350, 500].map((b) => (
+                <button
+                  key={b}
+                  type="button"
+                  onClick={() => setMatchBudget(b)}
+                  className={`flex-1 rounded-xl py-2 font-bold border cursor-pointer ${
+                    matchBudget === b ? 'border-amber-500 bg-amber-500 text-slate-950' : 'border-slate-700 bg-[#0C0F14] text-slate-300'
+                  }`}
+                >
+                  ≤ ₹{b}
+                </button>
+              ))}
+            </div>
+            {(() => {
+              const best =
+                state.menu.find(
+                  (m) =>
+                    m.inStock &&
+                    m.price <= matchBudget &&
+                    (matchSpice === 'spicy' ? m.spiceLevel >= 2 : m.spiceLevel <= 1)
+                ) ?? state.menu.find((m) => m.inStock);
+              if (!best) return null;
+              return (
+                <div className="rounded-2xl border border-emerald-500/35 bg-emerald-950/30 p-3 text-center space-y-2">
+                  <p className="text-3xl">{best.emoji}</p>
+                  <p className="text-sm font-extrabold text-white">{best.name}</p>
+                  <p className="text-amber-300 font-bold">{formatINRShort(best.price)} · ~{best.prepMinutes}m</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMatcherOpen(false);
+                      openDishModal(best);
+                    }}
+                    className="w-full rounded-xl bg-emerald-500 py-2 font-extrabold text-slate-950 cursor-pointer"
+                  >
+                    Open in 3D →
+                  </button>
+                </div>
+              );
+            })()}
+          </div>
+        </div>
+      )}
+
+      {/* Table Song / Vibe Jukebox Modal */}
+      {jukeboxOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+          <div className="w-full max-w-sm rounded-3xl border border-emerald-500/40 bg-[#141922] p-5 space-y-3 text-xs">
+            <div className="flex items-center justify-between">
+              <strong className="text-sm text-white">🎵 Café Vibe Jukebox</strong>
+              <button type="button" onClick={() => setJukeboxOpen(false)} className="text-slate-400 cursor-pointer">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="space-y-2 max-h-52 overflow-y-auto">
+              {state.jukebox.map((trk) => (
+                <div key={trk.id} className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-[#0C0F14] px-3 py-2">
+                  <div className="min-w-0">
+                    <p className="truncate font-bold text-white">{trk.title}</p>
+                    <p className="text-[10px] text-emerald-300">
+                      {trk.status === 'PLAYING' ? '▶ Now Playing' : `${trk.votes} votes`}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => syncService.voteJukebox(trk.id)}
+                    className="rounded-lg bg-emerald-500/20 px-2.5 py-1 text-[10px] font-bold text-emerald-300 cursor-pointer"
+                  >
+                    👍 Vote
+                  </button>
+                </div>
+              ))}
+            </div>
+            <div className="flex gap-2">
+              <input
+                value={newTrack}
+                onChange={(e) => setNewTrack(e.target.value)}
+                placeholder="Suggest a song / mood"
+                className="flex-1 rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2 text-white"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  syncService.addJukeboxTrack(newTrack);
+                  setNewTrack('');
+                }}
+                className="rounded-xl bg-emerald-500 px-3 py-2 font-bold text-slate-950 cursor-pointer"
+              >
+                Add
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Photo Feedback Wall Modal */}
+      {photoWallOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+          <div className="flex max-h-[85vh] w-full max-w-md flex-col rounded-3xl border border-amber-500/40 bg-[#141922] p-5 space-y-3 text-xs">
+            <div className="flex items-center justify-between">
+              <strong className="text-sm text-white">📸 Happy Guests Photo Wall</strong>
+              <button type="button" onClick={() => setPhotoWallOpen(false)} className="text-slate-400 cursor-pointer">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="space-y-2 rounded-xl border border-slate-800 bg-[#0C0F14] p-3">
+              <select
+                value={photoDish}
+                onChange={(e) => setPhotoDish(e.target.value)}
+                className="w-full rounded-lg border border-slate-700 bg-[#141922] px-2.5 py-1.5 text-white"
+              >
+                {state.menu.map((m) => (
+                  <option key={m.id} value={m.name}>{m.name}</option>
+                ))}
+              </select>
+              <input
+                value={photoCaption}
+                onChange={(e) => setPhotoCaption(e.target.value)}
+                placeholder="Write a quick caption..."
+                className="w-full rounded-lg border border-slate-700 bg-[#141922] px-2.5 py-1.5 text-white"
+              />
+              <label className="block w-full rounded-xl bg-amber-500 py-2 text-center font-bold text-slate-950 cursor-pointer">
+                Upload Dish Photo
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                      if (typeof reader.result === 'string') {
+                        syncService.addPhotoReview(tableNumber, photoDish, photoCaption, reader.result);
+                        setPhotoCaption('');
+                        flashToast('Photo posted to Happy Guests Wall!');
+                      }
+                    };
+                    reader.readAsDataURL(file);
+                  }}
+                />
+              </label>
+            </div>
+            <div className="flex-1 overflow-y-auto grid grid-cols-2 gap-2">
+              {state.photoReviews.length === 0 ? (
+                <p className="col-span-2 text-center text-slate-500 py-4">Be the first to share a dish photo!</p>
+              ) : (
+                state.photoReviews.map((pr) => (
+                  <div key={pr.id} className="overflow-hidden rounded-xl border border-slate-800 bg-[#0C0F14]">
+                    <img src={pr.imageDataUrl} alt={pr.dishName} className="h-24 w-full object-cover" />
+                    <div className="p-2">
+                      <p className="font-bold text-white truncate">{pr.dishName}</p>
+                      {pr.caption && <p className="text-[10px] text-slate-400 truncate">{pr.caption}</p>}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {placedOrder && (
         <OrderSuccessOverlay
           order={placedOrder}
@@ -758,7 +1153,7 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
         />
       )}
 
-      {/* Chef's Spin Wheel Modal */}
+      {/* Chef's Spin Wheel */}
       {spinOpen && (
         <SpinWheelModal
           menu={state.menu}
@@ -766,12 +1161,164 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
             setSpinOpen(false);
             openDishModal(dish);
           }}
+          onUnlockReward={(code) => {
+            syncService.unlockGameReward(tableNumber, code);
+            flashToast(`Lucky spin! 5% OFF unlocked with code ${code}!`, 3500);
+          }}
           onClose={() => setSpinOpen(false)}
         />
       )}
 
-      {/* Burger Catch Mini-Game */}
-      {gameOpen && <BurgerCatchGame onClose={() => setGameOpen(false)} />}
+      {/* Burger Catch Game */}
+      {gameOpen && (
+        <BurgerCatchGame
+          onClose={() => setGameOpen(false)}
+          onUnlockReward={(code) => {
+            syncService.unlockGameReward(tableNumber, code);
+            flashToast(`Target hit! 5% OFF unlocked with code ${code}!`, 3500);
+          }}
+        />
+      )}
+
+      {/* Walk-In Waitlist Modal */}
+      {waitlistOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!wlName.trim()) return;
+              syncService.addWaitlistEntry(wlName, wlPhone, wlSize);
+              setWlName('');
+              setWlPhone('');
+              setWaitlistOpen(false);
+              flashToast('Added to live waitlist! We will buzz you when a table opens.');
+            }}
+            className="w-full max-w-sm rounded-3xl border border-teal-500/40 bg-[#141922] p-5 space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold text-white">Join Walk-In Waitlist</h2>
+              <button
+                type="button"
+                onClick={() => setWaitlistOpen(false)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <input
+              required
+              value={wlName}
+              onChange={(e) => setWlName(e.target.value)}
+              placeholder="Your name"
+              className="w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2.5 text-xs text-white"
+            />
+            <input
+              value={wlPhone}
+              onChange={(e) => setWlPhone(e.target.value)}
+              placeholder="Mobile number (10 digits)"
+              className="w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2.5 text-xs text-white"
+            />
+            <div className="flex items-center justify-between rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2 text-xs text-slate-300">
+              <span>Party Size</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setWlSize((s) => Math.max(1, s - 1))}
+                  className="rounded bg-slate-800 px-2 py-0.5 cursor-pointer"
+                >
+                  −
+                </button>
+                <span className="font-bold text-white tabular-nums">{wlSize}</span>
+                <button
+                  type="button"
+                  onClick={() => setWlSize((s) => Math.min(20, s + 1))}
+                  className="rounded bg-slate-800 px-2 py-0.5 cursor-pointer"
+                >
+                  +
+                </button>
+              </div>
+            </div>
+            <button
+              type="submit"
+              className="w-full rounded-xl bg-teal-500 py-2.5 text-xs font-extrabold text-slate-950 cursor-pointer"
+            >
+              Join Live Queue
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Dish Rating Modal */}
+      {reviewOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const dish = state.menu.find((m) => m.id === reviewDishId) ?? state.menu[0];
+              if (!dish) return;
+              syncService.addDishReview({
+                dishId: dish.id,
+                dishName: dish.name,
+                tableNumber,
+                rating: reviewRating,
+                comment: reviewComment.trim(),
+              });
+              setReviewComment('');
+              setReviewOpen(false);
+              flashToast('Thanks for rating our food! ⭐');
+            }}
+            className="w-full max-w-sm rounded-3xl border border-amber-500/40 bg-[#141922] p-5 space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold text-white">Rate Your Meal</h2>
+              <button
+                type="button"
+                onClick={() => setReviewOpen(false)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <select
+              value={reviewDishId}
+              onChange={(e) => setReviewDishId(e.target.value)}
+              className="w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2 text-xs text-white"
+            >
+              {state.menu.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.emoji} {m.name}
+                </option>
+              ))}
+            </select>
+            <div className="flex justify-center gap-2 py-1">
+              {[1, 2, 3, 4, 5].map((star) => (
+                <button
+                  key={star}
+                  type="button"
+                  onClick={() => setReviewRating(star)}
+                  className={`text-2xl cursor-pointer ${
+                    star <= reviewRating ? 'text-amber-400' : 'text-slate-600'
+                  }`}
+                >
+                  ★
+                </button>
+              ))}
+            </div>
+            <input
+              value={reviewComment}
+              onChange={(e) => setReviewComment(e.target.value)}
+              placeholder="Quick feedback (optional)"
+              className="w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2.5 text-xs text-white"
+            />
+            <button
+              type="submit"
+              className="w-full rounded-xl bg-amber-500 py-2.5 text-xs font-extrabold text-slate-950 cursor-pointer"
+            >
+              Submit Rating
+            </button>
+          </form>
+        </div>
+      )}
 
       {/* Waiter Call Modal */}
       {waiterOpen && (
@@ -811,7 +1358,7 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
         </div>
       )}
 
-      {/* Floating Snooze Countdown Bar */}
+      {/* Snooze Countdown Bar */}
       {snoozedOrder && snoozedOrder.snoozedUntil && (
         <div className="fixed bottom-20 left-1/2 z-40 w-[calc(100%-1.5rem)] max-w-md -translate-x-1/2 rounded-2xl border border-amber-500/50 bg-[#19150d]/95 p-3 shadow-2xl backdrop-blur-md">
           <div className="flex items-center justify-between gap-3">
@@ -938,12 +1485,29 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
                 <label className="text-xs font-semibold uppercase tracking-wider text-slate-400">
                   Kitchen Note (Optional)
                 </label>
+                <div className="mb-2 flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-semibold text-slate-400 mr-1">Spice:</span>
+                  {(['Mild', 'Medium', 'Spicy', 'Extra Spicy'] as const).map((sp) => (
+                    <button
+                      key={sp}
+                      type="button"
+                      onClick={() => setSpicePref(sp)}
+                      className={`rounded-full px-2.5 py-1 text-[10px] font-bold border cursor-pointer ${
+                        spicePref === sp
+                          ? 'border-rose-500 bg-rose-500 text-white'
+                          : 'border-slate-700 bg-[#0C0F14] text-slate-300'
+                      }`}
+                    >
+                      {sp}
+                    </button>
+                  ))}
+                </div>
                 <input
                   type="text"
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
                   maxLength={140}
-                  placeholder="e.g. Bina pyaaz, extra crispy, sauce on side"
+                  placeholder="e.g. JAIN / Bina pyaaz, extra crispy"
                   className="mt-1.5 w-full rounded-xl border border-slate-800 bg-[#0C0F14] px-3 py-2.5 text-xs text-white placeholder:text-slate-500 focus:border-amber-500/60 focus:outline-none"
                 />
               </div>
@@ -982,7 +1546,7 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
         </div>
       )}
 
-      {/* Group Cart & Checkout Drawer */}
+      {/* Group Cart Drawer */}
       {cartOpen && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-0 sm:p-4">
           <div className="flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl border border-slate-800 bg-[#141922] shadow-2xl">
@@ -995,7 +1559,7 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
                   </span>
                 </h2>
                 <p className="text-xs text-slate-400">
-                  Everyone at this table sees items in real time · Pay after eating
+                  Order goes to Kitchen now · Bill only goes to Cashier when you&apos;re done eating
                 </p>
               </div>
               <button
@@ -1056,7 +1620,6 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
                 </div>
               ))}
 
-              {/* Smart Combo & Upsell Nudges */}
               {upsellItems.length > 0 && (
                 <div>
                   <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-300 flex items-center gap-1.5 mb-2">
@@ -1088,7 +1651,7 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
 
               <div>
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
-                  How will you pay after eating?
+                  Preferred payment when done eating
                 </h3>
                 <div className="grid grid-cols-3 gap-2">
                   {(
@@ -1126,12 +1689,10 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
                   <span className="tabular-nums">{formatINR(cartTotals.subtotal)}</span>
                 </div>
                 <div className="flex justify-between text-slate-400">
-                  <span>CGST ({cartTotals.gstPercent / 2}%)</span>
-                  <span className="tabular-nums">{formatINR(cartTotals.cgst)}</span>
-                </div>
-                <div className="flex justify-between text-slate-400">
-                  <span>SGST ({cartTotals.gstPercent / 2}%)</span>
-                  <span className="tabular-nums">{formatINR(cartTotals.sgst)}</span>
+                  <span>GST ({cartTotals.gstPercent}%)</span>
+                  <span className="tabular-nums">
+                    {formatINR(cartTotals.cgst + cartTotals.sgst)}
+                  </span>
                 </div>
                 <div className="flex justify-between border-t border-slate-800 pt-2 text-sm font-bold text-white">
                   <span>Estimated Total</span>
@@ -1159,21 +1720,23 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
                 className="w-full rounded-xl py-3.5 text-sm font-bold text-slate-950 transition-opacity hover:opacity-95 cursor-pointer"
                 style={{ backgroundColor: accentHex }}
               >
-                {t.placeOrder} · Send to Kitchen ({preferredPayment})
+                {t.placeOrder} · Send to Kitchen
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Live Order Tracker + Tip Jar Drawer */}
+      {/* Live Order Tracker + Coupon + Loyalty + Tip Jar + Ready for Bill */}
       {trackerOpen && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-0 sm:p-4">
-          <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl border border-slate-800 bg-[#141922] shadow-2xl">
+          <div className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl border border-slate-800 bg-[#141922] shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
               <div>
                 <h2 className="text-lg font-bold text-white">Table {tableNumber} Live Tracker</h2>
-                <p className="text-xs text-slate-400">Updates automatically in real time</p>
+                <p className="text-xs text-slate-400">
+                  Order more rounds anytime, then tap Ready for Bill when done
+                </p>
               </div>
               <button
                 type="button"
@@ -1223,33 +1786,64 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
                       </li>
                     ))}
                   </ul>
-                  <div className="flex items-center justify-between pt-1.5 border-t border-slate-800 text-[11px] text-slate-400">
-                    <span>Preferred: {order.preferredPayment}</span>
-                    <span className="font-semibold text-white tabular-nums">
-                      Subtotal {formatINRShort(order.subtotal)}
-                    </span>
-                  </div>
                 </div>
               ))}
 
               {openBill && (
                 <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 space-y-3 text-xs">
-                  <div className="space-y-1">
-                    <div className="flex justify-between font-bold text-amber-200 text-sm">
-                      <span>Combined Open Table Bill</span>
-                      <span className="tabular-nums">{formatINR(openBill.grandTotal)}</span>
-                    </div>
-                    <p className="text-amber-100/75">
-                      Includes {openBill.gstPercent}% GST (CGST {formatINR(openBill.cgst)} + SGST{' '}
-                      {formatINR(openBill.sgst)})
-                      {(openBill.tipAmount ?? 0) > 0
-                        ? ` + ₹${openBill.tipAmount} Staff Tip`
-                        : ''}
-                      .
+                  <div className="flex justify-between font-bold text-amber-200 text-sm">
+                    <span>Running Table Bill</span>
+                    <span className="tabular-nums">{formatINR(openBill.grandTotal)}</span>
+                  </div>
+                  {(openBill.discountAmount ?? 0) > 0 && (
+                    <p className="text-emerald-300 font-semibold">
+                      Saved ₹{openBill.discountAmount}
+                      {openBill.couponCode ? ` (${openBill.couponCode})` : ''}
                     </p>
+                  )}
+
+                  {/* Coupon Code */}
+                  <div className="flex gap-1.5">
+                    <input
+                      value={couponInput}
+                      onChange={(e) => setCouponInput(e.target.value)}
+                      placeholder="Coupon (WELCOME10 / FLAT50)"
+                      className="flex-1 rounded-lg border border-slate-700 bg-[#0C0F14] px-2.5 py-1.5 text-xs text-white uppercase"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const res = syncService.applyCouponToBill(openBill.id, couponInput);
+                        flashToast(res.msg);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 cursor-pointer"
+                    >
+                      <Tag className="h-3 w-3" />
+                      Apply
+                    </button>
                   </div>
 
-                  {/* Tip Jar & Staff Appreciation */}
+                  {/* Loyalty Points Wallet */}
+                  <div className="flex gap-1.5">
+                    <input
+                      value={loyaltyPhoneInput}
+                      onChange={(e) => setLoyaltyPhoneInput(e.target.value)}
+                      placeholder="10-digit mobile for loyalty pts"
+                      className="flex-1 rounded-lg border border-slate-700 bg-[#0C0F14] px-2.5 py-1.5 text-xs text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const res = syncService.redeemLoyaltyOnBill(openBill.id, loyaltyPhoneInput, loyaltyBirthday || undefined);
+                        flashToast(res.msg);
+                      }}
+                      className="rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-bold text-slate-950 cursor-pointer"
+                    >
+                      Points
+                    </button>
+                  </div>
+
+                  {/* Tip Jar */}
                   <div className="rounded-xl border border-emerald-500/30 bg-[#0C0F14]/80 p-3 space-y-2">
                     <p className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-300">
                       <Heart className="h-3.5 w-3.5 fill-emerald-400 text-emerald-400" />
@@ -1262,25 +1856,126 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
                         { label: '₹50', amount: 50 },
                         { label: '₹100', amount: 100 },
                         { label: '5%', amount: Math.round(baseBillTotal * 0.05) },
-                      ].map((opt) => {
-                        const active = (openBill.tipAmount ?? 0) === opt.amount;
-                        return (
-                          <button
-                            key={opt.label}
-                            type="button"
-                            onClick={() => syncService.setBillTip(openBill.id, opt.amount)}
-                            className={`rounded-lg py-1.5 text-[11px] font-bold tabular-nums cursor-pointer ${
-                              active
-                                ? 'bg-emerald-500 text-slate-950'
-                                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        );
-                      })}
+                      ].map((opt) => (
+                        <button
+                          key={opt.label}
+                          type="button"
+                          onClick={() => syncService.setBillTip(openBill.id, opt.amount)}
+                          className={`rounded-lg py-1.5 text-[11px] font-bold tabular-nums cursor-pointer ${
+                            (openBill.tipAmount ?? 0) === opt.amount
+                              ? 'bg-emerald-500 text-slate-950'
+                              : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
                     </div>
                   </div>
+
+                  {openBill.billRequested ? (
+                    <div className="rounded-xl bg-emerald-500/20 border border-emerald-500/40 p-3 text-center text-xs font-bold text-emerald-200">
+                      ✓ Final Bill sent to Cashier — Ready for Payment!
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-slate-700/80 bg-[#0C0F14] p-3 space-y-2.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-white">{t.splitBill}</span>
+                        <div className="flex items-center gap-1">
+                          {[1, 2, 3, 4, 5].map((n) => (
+                            <button
+                              key={n}
+                              type="button"
+                              onClick={() => setSplitPeople(n)}
+                              className={`h-6 w-6 rounded-full text-[10px] font-bold cursor-pointer ${
+                                splitPeople === n
+                                  ? 'bg-amber-500 text-slate-950'
+                                  : 'bg-slate-800 text-slate-300'
+                              }`}
+                            >
+                              {n}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      {splitPeople > 1 && (
+                        <p className="text-[11px] font-semibold text-amber-300">
+                          Each person pays: {formatINR(openBill.grandTotal / splitPeople)} (÷{splitPeople})
+                        </p>
+                      )}
+                      <div className="flex items-center gap-3 pt-1">
+                        <div className="rounded-lg bg-white p-1.5 shrink-0">
+                          <QRCodeSVG
+                            value={buildUpiUri({
+                              settings: state.settings,
+                              tableNumber,
+                              billId: openBill.id,
+                              amount: Number((openBill.grandTotal / Math.max(1, splitPeople)).toFixed(2)),
+                            })}
+                            size={68}
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <p className="text-[11px] text-slate-300">
+                            Scan UPI QR or tap to pay{' '}
+                            <strong className="text-white">
+                              {formatINRShort(openBill.grandTotal / Math.max(1, splitPeople))}
+                            </strong>
+                          </p>
+                          <a
+                            href={buildUpiUri({
+                              settings: state.settings,
+                              tableNumber,
+                              billId: openBill.id,
+                              amount: Number((openBill.grandTotal / Math.max(1, splitPeople)).toFixed(2)),
+                            })}
+                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-500 px-2.5 py-1 text-[10px] font-bold text-slate-950"
+                          >
+                            Pay via UPI App
+                          </a>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-800">
+                        <input
+                          type="date"
+                          value={loyaltyBirthday}
+                          onChange={(e) => setLoyaltyBirthday(e.target.value)}
+                          className="rounded-lg border border-slate-700 bg-[#141922] px-2 py-1 text-[10px] text-slate-200"
+                          title="Birthday for offers"
+                        />
+                        <span className="text-[10px] text-slate-400">Add birthday for free offer</span>
+                        {(() => {
+                          const clean = loyaltyPhoneInput.replace(/\D/g, '').slice(-10);
+                          const lastPaid = clean.length === 10
+                            ? state.bills.find((b) => b.status === 'PAID' && b.loyaltyPhone === clean)
+                            : undefined;
+                          if (!lastPaid) return null;
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                for (const it of lastPaid.items) {
+                                  const d = state.menu.find((m) => m.id === it.dishId && m.inStock);
+                                  if (d) quickAddDish(d, 'Reorder Last Visit');
+                                }
+                                flashToast('Reordered items from your last visit!');
+                              }}
+                              className="ml-auto rounded-lg bg-sky-500/20 px-2.5 py-1 text-[10px] font-bold text-sky-300 cursor-pointer"
+                            >
+                              {t.reorderLast}
+                            </button>
+                          );
+                        })()}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleRequestFinalBill}
+                      className="w-full rounded-xl bg-rose-500 py-3 text-xs font-extrabold text-white hover:bg-rose-400 cursor-pointer"
+                    >
+                      Done Eating? Send Final Bill to Cashier →
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -1302,16 +1997,6 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
             <p className="mt-1 text-sm text-emerald-200/85">
               Round #{readyToBuzzOrder.roundNumber} is hot and ready for pickup.
             </p>
-
-            <div className="mt-4 rounded-xl border border-emerald-500/30 bg-black/35 p-3 text-left text-xs text-slate-200 space-y-1">
-              {readyToBuzzOrder.items.map((item, idx) => (
-                <div key={idx} className="flex justify-between">
-                  <span>
-                    {item.quantity}× {item.name}
-                  </span>
-                </div>
-              ))}
-            </div>
 
             <div className="mt-6 space-y-2.5">
               <button

@@ -3,11 +3,13 @@ import { Trophy, X } from 'lucide-react';
 
 interface BurgerCatchGameProps {
   onClose: () => void;
+  onUnlockReward: (code: string) => void;
 }
 
 const SNACKS = ['🍟', '🍔', '🍕', '🥟', '🧀', '🥤'];
+const TARGET_SCORE = 120;
 
-export function BurgerCatchGame({ onClose }: BurgerCatchGameProps) {
+export function BurgerCatchGame({ onClose, onUnlockReward }: BurgerCatchGameProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [score, setScore] = useState(0);
   const [best, setBest] = useState(() => {
@@ -19,6 +21,7 @@ export function BurgerCatchGame({ onClose }: BurgerCatchGameProps) {
   });
   const [timeLeft, setTimeLeft] = useState(25);
   const [running, setRunning] = useState(true);
+  const [rewardUnlocked, setRewardUnlocked] = useState(false);
 
   useEffect(() => {
     if (!running) return;
@@ -34,6 +37,7 @@ export function BurgerCatchGame({ onClose }: BurgerCatchGameProps) {
 
     let plateX = w / 2;
     let currentScore = 0;
+    let unlocked = false;
     const drops: { x: number; y: number; vy: number; emoji: string }[] = [];
     let spawnTimer = 0;
     let raf = 0;
@@ -73,14 +77,13 @@ export function BurgerCatchGame({ onClose }: BurgerCatchGameProps) {
           vy: 120 + Math.random() * 110,
           emoji: SNACKS[Math.floor(Math.random() * SNACKS.length)],
         });
-        spawnTimer = 0.55;
+        spawnTimer = 0.52;
       }
 
       ctx.fillStyle = '#0c0f14';
       ctx.fillRect(0, 0, w, h);
 
-      // Draw catching plate
-      ctx.fillStyle = '#f59e0b';
+      ctx.fillStyle = unlocked ? '#10b981' : '#f59e0b';
       ctx.beginPath();
       ctx.roundRect(plateX - 38, h - 34, 76, 14, 8);
       ctx.fill();
@@ -96,6 +99,11 @@ export function BurgerCatchGame({ onClose }: BurgerCatchGameProps) {
           drops.splice(i, 1);
           currentScore += 10;
           setScore(currentScore);
+          if (!unlocked && currentScore >= TARGET_SCORE) {
+            unlocked = true;
+            setRewardUnlocked(true);
+            onUnlockReward('GAME5');
+          }
           setBest((prev) => {
             const next = Math.max(prev, currentScore);
             try {
@@ -118,7 +126,9 @@ export function BurgerCatchGame({ onClose }: BurgerCatchGameProps) {
       canvas.removeEventListener('pointermove', onPointer);
       canvas.removeEventListener('touchmove', onTouch);
     };
-  }, [running]);
+  }, [running, onUnlockReward]);
+
+  const progress = Math.min(100, Math.round((score / TARGET_SCORE) * 100));
 
   return (
     <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/85 backdrop-blur-sm p-4">
@@ -126,7 +136,7 @@ export function BurgerCatchGame({ onClose }: BurgerCatchGameProps) {
         <div className="flex items-center justify-between">
           <span className="inline-flex items-center gap-1.5 text-sm font-bold text-amber-300">
             <Trophy className="h-4 w-4" />
-            Snack Catch Mini-Game
+            Snack Catch · Win 5% Off
           </span>
           <button
             type="button"
@@ -137,10 +147,26 @@ export function BurgerCatchGame({ onClose }: BurgerCatchGameProps) {
           </button>
         </div>
 
-        <div className="flex justify-between rounded-xl bg-[#0C0F14] px-4 py-2 text-xs font-bold tabular-nums">
-          <span className="text-emerald-400">Score: {score}</span>
-          <span className="text-amber-300">Best: {best}</span>
-          <span className="text-sky-400">{timeLeft}s</span>
+        {/* Target progress bar */}
+        <div className="rounded-xl border border-slate-800 bg-[#0C0F14] p-2.5 space-y-1.5">
+          <div className="flex justify-between text-[11px] font-bold tabular-nums">
+            <span className={rewardUnlocked ? 'text-emerald-400' : 'text-amber-300'}>
+              {rewardUnlocked ? 'TARGET HIT! 5% OFF UNLOCKED (GAME5)' : `Target: ${score}/${TARGET_SCORE} pts`}
+            </span>
+            <span className="text-sky-400">{timeLeft}s</span>
+          </div>
+          <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
+            <div
+              className={`h-full rounded-full transition-all ${
+                rewardUnlocked ? 'bg-emerald-500' : 'bg-amber-500'
+              }`}
+              style={{ width: `${progress}%` }}
+            />
+          </div>
+          <div className="flex justify-between text-[10px] text-slate-400">
+            <span>Score: {score}</span>
+            <span>Best: {best}</span>
+          </div>
         </div>
 
         <canvas
@@ -149,17 +175,22 @@ export function BurgerCatchGame({ onClose }: BurgerCatchGameProps) {
         />
 
         {running ? (
-          <p className="text-[11px] text-slate-400">Drag across the box to catch falling snacks!</p>
+          <p className="text-[11px] text-slate-400">
+            Catch snacks to reach {TARGET_SCORE} pts and unlock <strong className="text-emerald-300">5% OFF (GAME5)</strong>!
+          </p>
         ) : (
           <div className="space-y-2">
-            <p className="text-sm font-bold text-emerald-300">
-              Time up! Final score: {score}
+            <p className={`text-sm font-bold ${rewardUnlocked ? 'text-emerald-300' : 'text-amber-300'}`}>
+              {rewardUnlocked
+                ? 'Winner! Code GAME5 (5% OFF) is ready!'
+                : `Final score: ${score}. Hit ${TARGET_SCORE} to unlock 5% OFF!`}
             </p>
             <button
               type="button"
               onClick={() => {
                 setScore(0);
                 setTimeLeft(25);
+                setRewardUnlocked(false);
                 setRunning(true);
               }}
               className="w-full rounded-xl bg-amber-500 py-2.5 text-xs font-extrabold text-slate-950 cursor-pointer"

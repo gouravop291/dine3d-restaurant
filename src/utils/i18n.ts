@@ -18,6 +18,13 @@ export interface Translations {
   payNow: string;
   tableRequests: string;
   pairUpsells: string;
+  dineIn: string;
+  takeaway: string;
+  reserveTable: string;
+  splitBill: string;
+  reorderLast: string;
+  readyForBill: string;
+  stillDining: string;
 }
 
 const DICT: Record<Language, Translations> = {
@@ -39,6 +46,13 @@ const DICT: Record<Language, Translations> = {
     payNow: 'Pay Now',
     tableRequests: 'Table Requests',
     pairUpsells: 'Complete Your Meal',
+    dineIn: 'Dine-In',
+    takeaway: 'Takeaway',
+    reserveTable: 'Reserve',
+    splitBill: 'Split Bill',
+    reorderLast: 'Reorder Last Visit',
+    readyForBill: 'Done Eating? Send Final Bill to Cashier',
+    stillDining: 'Bill stays with you until you finish eating',
   },
   hi: {
     searchPlaceholder: 'बर्गर, बिरयानी, मोमोज़, शेक खोजें...',
@@ -58,6 +72,13 @@ const DICT: Record<Language, Translations> = {
     payNow: 'बिल भरें',
     tableRequests: 'टेबल अनुरोध',
     pairUpsells: 'साथ में जोड़ें',
+    dineIn: 'डाइन-इन',
+    takeaway: 'पैक / टेकअवे',
+    reserveTable: 'बुक करें',
+    splitBill: 'बिल बाँटें',
+    reorderLast: 'पिछला ऑर्डर दोहराएँ',
+    readyForBill: 'खाना हो गया? कैशियर को बिल भेजें',
+    stillDining: 'खाना खत्म होने पर ही बिल कैशियर के पास जाएगा',
   },
   hinglish: {
     searchPlaceholder: 'Burger, biryani, momos, shake search karo...',
@@ -77,6 +98,13 @@ const DICT: Record<Language, Translations> = {
     payNow: 'Pay Now',
     tableRequests: 'Table Requests',
     pairUpsells: 'Iske Saath Try Karo',
+    dineIn: 'Dine-In',
+    takeaway: 'Takeaway',
+    reserveTable: 'Table Book',
+    splitBill: 'Bill Split',
+    reorderLast: 'Last Order Repeat',
+    readyForBill: 'Khaana Ho Gaya? Final Bill Cashier ko Bhejo',
+    stillDining: 'Jab ready ho tabhi bill Cashier ke paas jayega',
   },
 };
 

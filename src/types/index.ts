@@ -10,6 +10,72 @@ export type DishPreset =
 
 export type MenuCategory = 'Starters' | 'Mains' | 'Fast Food' | 'Drinks' | 'Desserts';
 
+export type DietaryTag = 'JAIN' | 'VEGAN' | 'GF';
+
+export type Allergen = 'Dairy' | 'Nuts' | 'Gluten' | 'Soy';
+
+export type KitchenStation = 'GRILL' | 'TANDOOR' | 'BAR' | 'DESSERT';
+
+export type OrderType = 'DINE_IN' | 'TAKEAWAY' | 'ZOMATO' | 'SWIGGY';
+
+export interface PartialPaymentEntry {
+  method: PaymentMethod;
+  amount: number;
+  at: number;
+}
+
+export interface CompLogEntry {
+  id: string;
+  billId: string;
+  tableNumber: number;
+  itemName: string;
+  amount: number;
+  reason: string;
+  createdAt: number;
+}
+
+export interface ExpenseEntry {
+  id: string;
+  title: string;
+  amount: number;
+  category: 'SUPPLIES' | 'GAS' | 'FUEL' | 'OTHER';
+  createdAt: number;
+}
+
+export interface ShiftHandover {
+  id: string;
+  cashierName: string;
+  expectedCash: number;
+  actualCash: number;
+  diff: number;
+  createdAt: number;
+}
+
+export interface JukeboxTrack {
+  id: string;
+  title: string;
+  votes: number;
+  status: 'VOTING' | 'PLAYING' | 'DONE';
+}
+
+export interface PhotoReview {
+  id: string;
+  tableNumber: number;
+  dishName: string;
+  caption: string;
+  imageDataUrl: string;
+  createdAt: number;
+}
+
+export interface GiftCard {
+  id: string;
+  code: string;
+  value: number;
+  active: boolean;
+}
+
+export type SpicePreference = 'Mild' | 'Medium' | 'Spicy' | 'Extra Spicy';
+
 export type PaymentMethod = 'UPI' | 'CASH' | 'CARD';
 
 export type OrderStatus = 'NEW' | 'IN_PROCESS' | 'COMPLETED' | 'ACKNOWLEDGED' | 'PAID';
@@ -52,6 +118,27 @@ export interface CustomizationOption {
   priceDelta: number;
 }
 
+export interface RecipeUsage {
+  ingredientId: string;
+  qty: number;
+}
+
+export interface IngredientItem {
+  id: string;
+  name: string;
+  unit: string;
+  stock: number;
+  lowThreshold: number;
+}
+
+export interface ComboOffer {
+  id: string;
+  title: string;
+  dishIds: string[];
+  discountAmount: number;
+  emoji: string;
+}
+
 export interface MenuItem {
   id: string;
   name: string;
@@ -60,6 +147,10 @@ export interface MenuItem {
   category: MenuCategory;
   price: number;
   isVeg: boolean;
+  dietaryTags?: DietaryTag[];
+  allergens?: Allergen[];
+  station?: KitchenStation;
+  recipe?: RecipeUsage[];
   spiceLevel: 0 | 1 | 2 | 3;
   prepMinutes: number;
   inStock: boolean;
@@ -83,6 +174,7 @@ export interface CartItem {
   quantity: number;
   selectedCustomizations: CustomizationOption[];
   note: string;
+  spicePreference?: SpicePreference;
   isVeg: boolean;
   preset: DishPreset;
   addedBy?: string;
@@ -95,6 +187,8 @@ export interface OrderItemSnapshot {
   quantity: number;
   selectedCustomizations: CustomizationOption[];
   note: string;
+  spicePreference?: SpicePreference;
+  station?: KitchenStation;
   isVeg: boolean;
   lineTotal: number;
   addedBy?: string;
@@ -103,6 +197,8 @@ export interface OrderItemSnapshot {
 export interface Order {
   id: string;
   tableNumber: number;
+  orderType?: OrderType;
+  pickupToken?: string;
   roundNumber: number;
   items: OrderItemSnapshot[];
   subtotal: number;
@@ -121,9 +217,15 @@ export interface TableBill {
   id: string;
   invoiceNumber: string;
   tableNumber: number;
+  orderType?: OrderType;
+  pickupToken?: string;
   orderIds: string[];
   items: OrderItemSnapshot[];
   subtotal: number;
+  discountAmount: number;
+  couponCode?: string;
+  loyaltyPhone?: string;
+  loyaltyPointsRedeemed?: number;
   gstPercent: number;
   cgst: number;
   sgst: number;
@@ -132,12 +234,73 @@ export interface TableBill {
   grandTotal: number;
   paymentMethod: PaymentMethod;
   status: 'OPEN' | 'PAID';
+  /** Bill is only pushed to Cashier Ready-to-Pay queue once customer requests it */
+  billRequested: boolean;
+  billRequestedAt?: number;
   createdAt: number;
   paidAt?: number;
   rrn?: string;
   authCode?: string;
   cashReceived?: number;
   changeReturned?: number;
+  partialPayments?: PartialPaymentEntry[];
+  compAmount?: number;
+}
+
+export interface DishReview {
+  id: string;
+  dishId: string;
+  dishName: string;
+  tableNumber: number;
+  rating: number;
+  comment: string;
+  createdAt: number;
+}
+
+export interface LoyaltyAccount {
+  phone: string;
+  points: number;
+  visits: number;
+  lastVisitAt: number;
+  birthday?: string;
+}
+
+export interface WaitlistEntry {
+  id: string;
+  name: string;
+  phone: string;
+  partySize: number;
+  status: 'WAITING' | 'NOTIFIED' | 'SEATED';
+  createdAt: number;
+}
+
+export interface Reservation {
+  id: string;
+  name: string;
+  phone: string;
+  partySize: number;
+  slotLabel: string;
+  preOrderNote: string;
+  tableNumber?: number;
+  status: 'PENDING' | 'CONFIRMED' | 'SEATED' | 'CANCELLED';
+  createdAt: number;
+}
+
+export interface CouponCode {
+  id: string;
+  code: string;
+  type: 'PERCENT' | 'FLAT';
+  value: number;
+  minSubtotal: number;
+  active: boolean;
+}
+
+export interface StaffShift {
+  id: string;
+  staffName: string;
+  role: 'KITCHEN' | 'CASHIER' | 'OWNER';
+  clockInAt: number;
+  clockOutAt?: number;
 }
 
 export interface CardTerminalRequest {
@@ -169,6 +332,11 @@ export interface RestaurantSettings {
   tableCount: number;
   soundEnabled: boolean;
   requireStaffPin: boolean;
+  happyHourEnabled: boolean;
+  happyHourDiscountPercent: number;
+  announcementBanner?: string;
+  wifiName?: string;
+  wifiPassword?: string;
   brandAccent: BrandAccent;
   activeBranchId: string;
   branches: Branch[];
@@ -185,6 +353,20 @@ export interface AppState {
   tableRequests: TableRequest[];
   /** Shared live group cart keyed by tableNumber string */
   groupCarts: Record<string, CartItem[]>;
+  reviews: DishReview[];
+  loyaltyAccounts: LoyaltyAccount[];
+  waitlist: WaitlistEntry[];
+  reservations: Reservation[];
+  ingredients: IngredientItem[];
+  coupons: CouponCode[];
+  staffShifts: StaffShift[];
+  pickupCounter: number;
+  compLogs: CompLogEntry[];
+  expenses: ExpenseEntry[];
+  shiftHandovers: ShiftHandover[];
+  jukebox: JukeboxTrack[];
+  photoReviews: PhotoReview[];
+  giftCards: GiftCard[];
   terminalRequest: CardTerminalRequest | null;
 }
 
@@ -211,6 +393,79 @@ export const DEFAULT_BRANCHES: Branch[] = [
   },
 ];
 
+export const DEFAULT_INGREDIENTS: IngredientItem[] = [
+  { id: 'ing-paneer', name: 'Malai Paneer', unit: 'kg', stock: 8, lowThreshold: 2 },
+  { id: 'ing-cheese', name: 'Cheddar & Mozzarella', unit: 'kg', stock: 6, lowThreshold: 1.5 },
+  { id: 'ing-buns', name: 'Brioche Buns', unit: 'pcs', stock: 40, lowThreshold: 10 },
+  { id: 'ing-potato', name: 'Idaho Potatoes', unit: 'kg', stock: 18, lowThreshold: 4 },
+  { id: 'ing-rice', name: 'Saffron Basmati Rice', unit: 'kg', stock: 14, lowThreshold: 3 },
+  { id: 'ing-flour', name: 'Sourdough / Momo Flour', unit: 'kg', stock: 12, lowThreshold: 3 },
+  { id: 'ing-choco', name: 'Belgian Dark Chocolate', unit: 'kg', stock: 4.5, lowThreshold: 1 },
+  { id: 'ing-milk', name: 'Cold Brew & Cream', unit: 'L', stock: 10, lowThreshold: 2.5 },
+];
+
+export const DEFAULT_COMBOS: ComboOffer[] = [
+  {
+    id: 'combo-burger',
+    title: 'Burger + Fries + Shake Combo',
+    dishIds: ['dish-burger', 'dish-fries', 'dish-shake'],
+    discountAmount: 79,
+    emoji: '🍔',
+  },
+  {
+    id: 'combo-pizza',
+    title: 'Pizza Night Duo (Pizza + Lava Cake)',
+    dishIds: ['dish-pizza', 'dish-lavacake'],
+    discountAmount: 60,
+    emoji: '🍕',
+  },
+  {
+    id: 'combo-royal',
+    title: 'Royal Tandoor Feast (Paneer + Biryani)',
+    dishIds: ['dish-paneer', 'dish-biryani'],
+    discountAmount: 70,
+    emoji: '🍲',
+  },
+];
+
+export const DEFAULT_JUKEBOX: JukeboxTrack[] = [
+  { id: 'trk-1', title: 'Lo-Fi Bollywood Evening Mix', votes: 4, status: 'PLAYING' },
+  { id: 'trk-2', title: 'Indie Acoustic Chill', votes: 2, status: 'VOTING' },
+  { id: 'trk-3', title: 'Upbeat Retro Café Classics', votes: 1, status: 'VOTING' },
+];
+
+export const DEFAULT_GIFT_CARDS: GiftCard[] = [
+  { id: 'gc-500', code: 'GIFT500', value: 500, active: true },
+  { id: 'gc-250', code: 'GIFT250', value: 250, active: true },
+];
+
+export const DEFAULT_COUPONS: CouponCode[] = [
+  {
+    id: 'cpn-game5',
+    code: 'GAME5',
+    type: 'PERCENT',
+    value: 5,
+    minSubtotal: 0,
+    active: true,
+  },
+  {
+    id: 'cpn-welcome',
+    code: 'WELCOME10',
+    type: 'PERCENT',
+    value: 10,
+    minSubtotal: 0,
+    active: true,
+  },
+  {
+    id: 'cpn-flat50',
+    code: 'FLAT50',
+    type: 'FLAT',
+    value: 50,
+    minSubtotal: 300,
+    active: true,
+  },
+];
+
 export const DEFAULT_SETTINGS: RestaurantSettings = {
   name: 'Saffron & Ember Bistro',
   tagline: 'Wood-Fired Kitchen • Interactive 3D Table Menu',
@@ -223,6 +478,11 @@ export const DEFAULT_SETTINGS: RestaurantSettings = {
   tableCount: 12,
   soundEnabled: true,
   requireStaffPin: false,
+  happyHourEnabled: false,
+  happyHourDiscountPercent: 15,
+  announcementBanner: '',
+  wifiName: 'SaffronEmber-Guest',
+  wifiPassword: 'dine3d2026',
   brandAccent: 'amber',
   activeBranchId: 'branch-indore-1',
   branches: DEFAULT_BRANCHES,

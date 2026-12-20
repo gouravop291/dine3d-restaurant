@@ -6,12 +6,14 @@ import { formatINRShort } from '../utils/format';
 interface SpinWheelModalProps {
   menu: MenuItem[];
   onPickDish: (dish: MenuItem) => void;
+  onUnlockReward: (code: string) => void;
   onClose: () => void;
 }
 
-export function SpinWheelModal({ menu, onPickDish, onClose }: SpinWheelModalProps) {
+export function SpinWheelModal({ menu, onPickDish, onUnlockReward, onClose }: SpinWheelModalProps) {
   const [spinning, setSpinning] = useState(false);
   const [winner, setWinner] = useState<MenuItem | null>(null);
+  const [wonDiscount, setWonDiscount] = useState(false);
   const [rotation, setRotation] = useState(0);
 
   const inStock = menu.filter((m) => m.inStock);
@@ -20,13 +22,19 @@ export function SpinWheelModal({ menu, onPickDish, onClose }: SpinWheelModalProp
     if (spinning || inStock.length === 0) return;
     setSpinning(true);
     setWinner(null);
+    setWonDiscount(false);
     const chosenIdx = Math.floor(Math.random() * inStock.length);
+    const hitDiscount = Math.random() < 0.65;
     const deg = 1080 + chosenIdx * (360 / inStock.length) + 25;
     setRotation((r) => r + deg);
 
     window.setTimeout(() => {
       setSpinning(false);
       setWinner(inStock[chosenIdx]);
+      if (hitDiscount) {
+        setWonDiscount(true);
+        onUnlockReward('GAME5');
+      }
     }, 1500);
   };
 
@@ -36,7 +44,7 @@ export function SpinWheelModal({ menu, onPickDish, onClose }: SpinWheelModalProp
         <div className="flex items-center justify-between">
           <h2 className="text-base font-bold text-white flex items-center gap-2">
             <Dices className="h-5 w-5 text-amber-400" />
-            Chef&apos;s Spin Wheel
+            Lucky Spin · Win 5% Off
           </h2>
           <button
             type="button"
@@ -59,6 +67,11 @@ export function SpinWheelModal({ menu, onPickDish, onClose }: SpinWheelModalProp
 
         {winner ? (
           <div className="rounded-2xl border border-emerald-500/40 bg-emerald-950/40 p-3 space-y-2">
+            {wonDiscount && (
+              <p className="rounded-full bg-emerald-500 px-3 py-1 text-[11px] font-black text-slate-950 inline-block">
+                🎉 TARGET HIT! 5% OFF UNLOCKED (GAME5)
+              </p>
+            )}
             <p className="text-xs font-bold text-emerald-300">Tonight&apos;s Pick!</p>
             <p className="text-base font-extrabold text-white">{winner.name}</p>
             <p className="text-xs text-amber-300 font-semibold tabular-nums">
@@ -79,7 +92,7 @@ export function SpinWheelModal({ menu, onPickDish, onClose }: SpinWheelModalProp
             onClick={handleSpin}
             className="w-full rounded-xl bg-amber-500 py-3 text-sm font-extrabold text-slate-950 hover:bg-amber-400 cursor-pointer"
           >
-            {spinning ? 'Spinning...' : 'Spin to Pick a Dish!'}
+            {spinning ? 'Spinning...' : 'Spin for Dish + 5% Off!'}
           </button>
         )}
       </div>

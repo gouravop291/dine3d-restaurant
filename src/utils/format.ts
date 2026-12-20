@@ -1,4 +1,4 @@
-import type { OrderItemSnapshot, RestaurantSettings } from '../types';
+import type { AppState, OrderItemSnapshot, RestaurantSettings, TableBill } from '../types';
 
 export function formatINR(amount: number): string {
   const safe = Number.isFinite(amount) ? amount : 0;
@@ -62,6 +62,8 @@ export function formatCountdown(remainingMs: number): string {
 
 export interface BillTotals {
   subtotal: number;
+  discountAmount: number;
+  taxableAmount: number;
   gstPercent: number;
   cgst: number;
   sgst: number;
@@ -70,17 +72,25 @@ export interface BillTotals {
   grandTotal: number;
 }
 
-export function calculateBillTotals(items: OrderItemSnapshot[], gstPercent: number): BillTotals {
+export function calculateBillTotals(
+  items: OrderItemSnapshot[],
+  gstPercent: number,
+  discountAmount = 0
+): BillTotals {
   const safeGst = Math.max(0, Math.min(28, Number.isFinite(gstPercent) ? gstPercent : 5));
   const subtotal = Number(items.reduce((acc, item) => acc + item.lineTotal, 0).toFixed(2));
+  const safeDiscount = Math.max(0, Math.min(subtotal, Number.isFinite(discountAmount) ? discountAmount : 0));
+  const taxableAmount = Number((subtotal - safeDiscount).toFixed(2));
   const halfRate = safeGst / 2 / 100;
-  const cgst = Number((subtotal * halfRate).toFixed(2));
-  const sgst = Number((subtotal * halfRate).toFixed(2));
-  const rawTotal = Number((subtotal + cgst + sgst).toFixed(2));
+  const cgst = Number((taxableAmount * halfRate).toFixed(2));
+  const sgst = Number((taxableAmount * halfRate).toFixed(2));
+  const rawTotal = Number((taxableAmount + cgst + sgst).toFixed(2));
   const grandTotal = Math.round(rawTotal);
   const roundOff = Number((grandTotal - rawTotal).toFixed(2));
   return {
     subtotal,
+    discountAmount: safeDiscount,
+    taxableAmount,
     gstPercent: safeGst,
     cgst,
     sgst,
@@ -104,6 +114,89 @@ export function buildUpiUri(params: {
   return `upi://pay?pa=${pa}&pn=${pn}&am=${am}&cu=INR&tn=${tn}`;
 }
 
+export function buildZReportText(state: AppState): string {
+  const paid = state.bills.filter((b) => b.status === 'PAID');
+  const totalSales = paid.reduce((a, b) => a + b.grandTotal, 0);
+  const totalGst = paid.reduce((a, b) => a + b.cgst + b.sgst, 0);
+  const totalTips = paid.reduce((a, b) => a + (b.tipAmount ?? 0), 0);
+  const totalDisc = paid.reduce((a, b) => a + (b.discountAmount ?? 0), 0);
+  const upi = paid.filter((b) => b.paymentMethod === 'UPI').reduce((a, b) => a + b.grandTotal, 0);
+  const cash = paid.filter((b) => b.paymentMethod === 'CASH').reduce((a, b) => a + b.grandTotal, 0);
+  const card = paid.filter((b) => b.paymentMethod === 'CARD').reduce((a, b) => a + b.grandTotal, 0);
+
+  const itemCounts = new Map<string, number>();
+  for (const b of paid) {
+    for (const item of b.items) {
+      itemCounts.set(item.name, (itemCounts.get(item.name) ?? 0) + item.quantity);
+    }
+  }
+  const top5 = Array.from(itemCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 5)
+    .map(([name, qty], i) => `${i + 1}. ${name} (${qty})`)
+    .join('\n');
+
+  return [
+    `*${state.settings.name} — Daily Z-Report*`,
+    `Generated: ${formatDateTime(Date.now())}`,
+    `Paid Bills: ${paid.length}`,
+    `Total Sales: ${formatINRShort(totalSales)}`,
+    `• UPI: ${formatINRShort(upi)}`,
+    `• Cash: ${formatINRShort(cash)}`,
+    `• Card: ${formatINRShort(card)}`,
+    `GST Collected: ${formatINRShort(totalGst)}`,
+    `Discounts: ${formatINRShort(totalDisc)}`,
+    `Tip Jar: ${formatINRShort(totalTips)}`,
+    '',
+    '*Top 5 Dishes:*',
+    top5 || 'No sales yet.',
+  ].join('\n');
+}
+
+export function exportBillsToCsv(bills: TableBill[], restaurantName: string): void {
+  const paid = bills.filter((b) => b.status === 'PAID');
+  const headers = [
+    'Invoice',
+    'Date',
+    'Table',
+    'Payment Method',
+    'Subtotal',
+    'Discount',
+    'Coupon',
+    'CGST',
+    'SGST',
+    'Round Off',
+    'Tip',
+    'Grand Total',
+    'RRN',
+  ];
+  const rows = paid.map((b) => [
+    b.invoiceNumber,
+    formatDateTime(b.paidAt ?? b.createdAt).replace(/,/g, ''),
+    b.orderType === 'TAKEAWAY' ? b.pickupToken ?? 'PICKUP' : `T${b.tableNumber}`,
+    b.paymentMethod,
+    b.subtotal.toFixed(2),
+    (b.discountAmount ?? 0).toFixed(2),
+    b.couponCode ?? '',
+    b.cgst.toFixed(2),
+    b.sgst.toFixed(2),
+    b.roundOff.toFixed(2),
+    (b.tipAmount ?? 0).toFixed(2),
+    b.grandTotal.toFixed(2),
+    b.rrn ?? '',
+  ]);
+  const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${restaurantName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-gst-report.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
 export function generateId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
   return `${prefix}_${Date.now().toString(36)}_${rand}`;
@@ -118,8 +211,7 @@ export function generateInvoiceNumber(tableNumber: number): string {
 }
 
 export function generateMockRrn(): string {
-  const digits = Array.from({ length: 12 }, () => Math.floor(Math.random() * 10)).join('');
-  return digits;
+  return Array.from({ length: 12 }, () => Math.floor(Math.random() * 10)).join('');
 }
 
 export function generateMockAuthCode(): string {
