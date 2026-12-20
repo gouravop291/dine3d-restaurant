@@ -1,37 +1,45 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlarmClock,
+  Banknote,
   Bell,
   BellOff,
   CheckCircle2,
   Clock,
+  CreditCard,
+  Dices,
   Flame,
+  Gamepad2,
+  Hand,
+  Heart,
+  MessageCircle,
+  Mic,
   Minus,
   Plus,
   Receipt,
   Search,
   ShoppingBag,
   Smartphone,
-  CreditCard,
-  Banknote,
+  Sparkles,
+  Users,
   Volume2,
   X,
-  AlarmClock,
-  Hand,
-  MessageCircle,
-  Sparkles,
 } from 'lucide-react';
-import type {
-  AppState,
-  CartItem,
-  CustomizationOption,
-  Language,
-  MenuCategory,
-  MenuItem,
-  Order,
-  PaymentMethod,
-  TableRequestType,
+import {
+  BRAND_ACCENT_HEX,
+  type AppState,
+  type CustomizationOption,
+  type Language,
+  type MenuCategory,
+  type MenuItem,
+  type Order,
+  type PaymentMethod,
+  type TableRequestType,
 } from '../types';
 import { FoodViewer3D } from './FoodViewer3D';
+import { OrderSuccessOverlay } from './OrderSuccessOverlay';
+import { BurgerCatchGame } from './BurgerCatchGame';
+import { SpinWheelModal } from './SpinWheelModal';
 import { syncService } from '../services/syncService';
 import {
   calculateBillTotals,
@@ -57,6 +65,23 @@ interface CustomerMenuViewProps {
   lang: Language;
 }
 
+interface SpeechRecognitionResultItem {
+  transcript: string;
+}
+interface SpeechRecognitionEventLike {
+  results: ArrayLike<ArrayLike<SpeechRecognitionResultItem>>;
+}
+interface SpeechRecognitionLike {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  start: () => void;
+  stop: () => void;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+}
+
 const CATEGORIES: ('All' | MenuCategory)[] = [
   'All',
   'Starters',
@@ -69,9 +94,9 @@ const CATEGORIES: ('All' | MenuCategory)[] = [
 function statusLabel(status: Order['status']): string {
   switch (status) {
     case 'NEW':
-      return 'Sent to Cashier';
+      return 'Sent to Kitchen';
     case 'IN_PROCESS':
-      return 'In Process';
+      return 'Cooking Now';
     case 'COMPLETED':
       return 'Ready to Collect!';
     case 'ACKNOWLEDGED':
@@ -83,6 +108,7 @@ function statusLabel(status: Order['status']): string {
 
 export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewProps) {
   const t = getT(lang);
+  const accentHex = BRAND_ACCENT_HEX[state.settings.brandAccent] ?? '#F59E0B';
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState<'All' | MenuCategory>('All');
   const [vegOnly, setVegOnly] = useState(false);
@@ -92,9 +118,20 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
   const [note, setNote] = useState('');
   const [qty, setQty] = useState(1);
 
-  const [cart, setCart] = useState<CartItem[]>([]);
+  const [guestName, setGuestName] = useState(() => {
+    try {
+      return window.localStorage.getItem('dine3d_guest_name') || 'Guest';
+    } catch {
+      return 'Guest';
+    }
+  });
   const [cartOpen, setCartOpen] = useState(false);
   const [waiterOpen, setWaiterOpen] = useState(false);
+  const [spinOpen, setSpinOpen] = useState(false);
+  const [gameOpen, setGameOpen] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [placedOrder, setPlacedOrder] = useState<Order | null>(null);
+
   const [preferredPayment, setPreferredPayment] = useState<PaymentMethod>('UPI');
   const [keepSoundActive, setKeepSoundActive] = useState(true);
   const [orderToast, setOrderToast] = useState<string | null>(null);
@@ -106,6 +143,24 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
     const id = window.setInterval(() => setNow(Date.now()), 500);
     return () => window.clearInterval(id);
   }, []);
+
+  const flashToast = (msg: string, ms = 2400) => {
+    setOrderToast(msg);
+    window.setTimeout(() => setOrderToast(null), ms);
+  };
+
+  // Shared live Group Table Cart from syncService
+  const cart = useMemo(
+    () => state.groupCarts[String(tableNumber)] ?? [],
+    [state.groupCarts, tableNumber]
+  );
+
+  // Dynamic Prep-Time Queue Estimator based on active kitchen orders
+  const kitchenQueueCount = useMemo(
+    () => state.orders.filter((o) => o.status === 'IN_PROCESS' || o.status === 'NEW').length,
+    [state.orders]
+  );
+  const queueDelayMins = Math.min(20, kitchenQueueCount * 3);
 
   const tableOrders = useMemo(
     () =>
@@ -188,7 +243,6 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
   const cartCount = useMemo(() => cart.reduce((acc, c) => acc + c.quantity, 0), [cart]);
   const cartDishIds = useMemo(() => new Set(cart.map((c) => c.dishId)), [cart]);
 
-  // Smart upsell suggestions (drinks/sides/desserts not already in cart)
   const upsellItems = useMemo(
     () =>
       state.menu
@@ -213,6 +267,7 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
         note: c.note,
         isVeg: c.isVeg,
         lineTotal: Number((c.unitPrice * c.quantity).toFixed(2)),
+        addedBy: c.addedBy,
       })),
     [cart]
   );
@@ -220,6 +275,16 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
     () => calculateBillTotals(cartSnapshots, state.settings.gstPercent),
     [cartSnapshots, state.settings.gstPercent]
   );
+
+  const handleGuestNameChange = (val: string) => {
+    const next = val.slice(0, 18);
+    setGuestName(next);
+    try {
+      window.localStorage.setItem('dine3d_guest_name', next);
+    } catch {
+      // Ignore
+    }
+  };
 
   const openDishModal = (dish: MenuItem) => {
     setSelectedDish(dish);
@@ -238,78 +303,98 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
     ? selectedDish.price + selectedCustoms.reduce((acc, c) => acc + c.priceDelta, 0)
     : 0;
 
-  const quickAddDish = (dish: MenuItem) => {
-    const cartKey = `${dish.id}::::`;
-    setCart((prev) => {
-      const existing = prev.find((i) => i.cartKey === cartKey);
-      if (existing) {
-        return prev.map((i) =>
-          i.cartKey === cartKey ? { ...i, quantity: Math.min(30, i.quantity + 1) } : i
-        );
-      }
-      return [
-        ...prev,
-        {
-          cartKey,
-          dishId: dish.id,
-          name: dish.name,
-          unitPrice: dish.price,
-          quantity: 1,
-          selectedCustomizations: [],
-          note: '',
-          isVeg: dish.isVeg,
-          preset: dish.preset,
-        },
-      ];
+  const quickAddDish = (dish: MenuItem, customNote = '') => {
+    const who = guestName.trim() || 'Guest';
+    const cartKey = `${dish.id}::::${customNote}::${who}`;
+    syncService.addToGroupCart(tableNumber, {
+      cartKey,
+      dishId: dish.id,
+      name: dish.name,
+      unitPrice: dish.price,
+      quantity: 1,
+      selectedCustomizations: [],
+      note: customNote,
+      isVeg: dish.isVeg,
+      preset: dish.preset,
+      addedBy: who,
     });
-    setOrderToast(`Added ${dish.name}!`);
-    window.setTimeout(() => setOrderToast(null), 2000);
+    flashToast(`Added ${dish.name}${customNote ? ` (${customNote})` : ''}!`);
   };
 
   const handleAddToCart = () => {
     if (!selectedDish || !selectedDish.inStock) return;
+    const who = guestName.trim() || 'Guest';
     const customIds = selectedCustoms
       .map((c) => c.id)
       .sort()
       .join(',');
     const trimmedNote = note.trim();
-    const cartKey = `${selectedDish.id}::${customIds}::${trimmedNote}`;
+    const cartKey = `${selectedDish.id}::${customIds}::${trimmedNote}::${who}`;
 
-    setCart((prev) => {
-      const existing = prev.find((i) => i.cartKey === cartKey);
-      if (existing) {
-        return prev.map((i) =>
-          i.cartKey === cartKey ? { ...i, quantity: Math.min(30, i.quantity + qty) } : i
-        );
-      }
-      return [
-        ...prev,
-        {
-          cartKey,
-          dishId: selectedDish.id,
-          name: selectedDish.name,
-          unitPrice: selectedUnitPrice,
-          quantity: qty,
-          selectedCustomizations: selectedCustoms,
-          note: trimmedNote,
-          isVeg: selectedDish.isVeg,
-          preset: selectedDish.preset,
-        },
-      ];
+    syncService.addToGroupCart(tableNumber, {
+      cartKey,
+      dishId: selectedDish.id,
+      name: selectedDish.name,
+      unitPrice: selectedUnitPrice,
+      quantity: qty,
+      selectedCustomizations: selectedCustoms,
+      note: trimmedNote,
+      isVeg: selectedDish.isVeg,
+      preset: selectedDish.preset,
+      addedBy: who,
     });
     setSelectedDish(null);
-    setOrderToast(`Added ${qty}× ${selectedDish.name} to cart`);
-    window.setTimeout(() => setOrderToast(null), 2400);
+    flashToast(`Added ${qty}× ${selectedDish.name} to Table ${tableNumber} Cart`);
   };
 
-  const updateCartQty = (cartKey: string, delta: number) => {
-    setCart((prev) =>
-      prev
-        .map((item) =>
-          item.cartKey === cartKey ? { ...item, quantity: item.quantity + delta } : item
-        )
-        .filter((item) => item.quantity > 0)
-    );
+  const handleVoiceOrder = () => {
+    const win = window as unknown as {
+      SpeechRecognition?: new () => SpeechRecognitionLike;
+      webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+    };
+    const Rec = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!Rec) {
+      flashToast('Voice ordering requires Chrome / Safari mic support.', 3000);
+      return;
+    }
+
+    try {
+      const recognition = new Rec();
+      recognition.lang = lang === 'hi' ? 'hi-IN' : 'en-IN';
+      recognition.interimResults = false;
+      recognition.maxAlternatives = 1;
+      setListening(true);
+
+      recognition.onresult = (event) => {
+        const spoken = (event.results[0]?.[0]?.transcript ?? '').toLowerCase();
+        const noOnion =
+          spoken.includes('bina pyaaz') ||
+          spoken.includes('no onion') ||
+          spoken.includes('without onion');
+        const matched = state.menu.find(
+          (m) =>
+            m.inStock &&
+            m.name
+              .toLowerCase()
+              .split(' ')
+              .some((word) => word.length > 3 && spoken.includes(word))
+        );
+        if (matched) {
+          quickAddDish(matched, noOnion ? 'No onion / bina pyaaz' : '');
+        } else {
+          flashToast(`Heard "${spoken}" — try saying Burger, Pizza, Fries, or Momos.`, 3200);
+        }
+      };
+      recognition.onerror = () => {
+        setListening(false);
+        flashToast('Mic could not hear clearly. Try again.');
+      };
+      recognition.onend = () => setListening(false);
+      recognition.start();
+    } catch {
+      setListening(false);
+      flashToast('Voice ordering unavailable in this browser.');
+    }
   };
 
   const handlePlaceOrder = () => {
@@ -323,19 +408,15 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
       preferredPayment,
     });
     if (placed) {
-      setCart([]);
       setCartOpen(false);
-      setTrackerOpen(true);
-      setOrderToast(`Round #${placed.roundNumber} sent to Cashier!`);
-      window.setTimeout(() => setOrderToast(null), 3200);
+      setPlacedOrder(placed);
     }
   };
 
   const handleWaiterRequest = (type: TableRequestType, label: string) => {
     syncService.addTableRequest(tableNumber, type);
     setWaiterOpen(false);
-    setOrderToast(`Request sent: ${label}`);
-    window.setTimeout(() => setOrderToast(null), 2600);
+    flashToast(`Request sent: ${label}`, 2600);
   };
 
   const handleSnooze = (orderId: string, seconds: number) => {
@@ -351,26 +432,72 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
     syncService.updateOrderStatus(orderId, 'ACKNOWLEDGED');
   };
 
+  const baseBillTotal = openBill ? openBill.grandTotal - (openBill.tipAmount ?? 0) : 0;
+
   return (
     <div className="mx-auto max-w-5xl px-3 sm:px-4 pb-28 pt-4">
-      {/* Table Header Bar */}
-      <div className="rounded-2xl border border-slate-800 bg-[#141922] p-4">
+      {/* Table Header & Quick Actions */}
+      <div className="rounded-2xl border border-slate-800 bg-[#141922] p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <div className="flex items-center gap-2">
-              <span className="inline-flex items-center rounded-full bg-amber-500 px-2.5 py-0.5 text-xs font-bold text-slate-950 tabular-nums">
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-bold text-slate-950 tabular-nums"
+                style={{ backgroundColor: accentHex }}
+              >
                 Table {tableNumber}
               </span>
-              <span className="text-xs text-emerald-400 font-medium">3D Interactive Menu</span>
+              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
+                <Users className="h-3 w-3" />
+                Live Group Cart
+              </span>
+              {kitchenQueueCount > 0 && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[11px] font-semibold text-amber-300 tabular-nums">
+                  <Clock className="h-3 w-3" />
+                  +{queueDelayMins}m queue
+                </span>
+              )}
             </div>
             <h1 className="mt-1 text-xl font-bold text-white">{state.settings.name}</h1>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleVoiceOrder}
+              className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                listening
+                  ? 'border-rose-500 bg-rose-500 text-white animate-pulse'
+                  : 'border-rose-500/40 bg-rose-500/15 text-rose-300 hover:bg-rose-500/25'
+              }`}
+              title="Say e.g. 'Paneer tikka bina pyaaz'"
+            >
+              <Mic className="h-3.5 w-3.5" />
+              {listening ? 'Listening...' : 'Voice'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSpinOpen(true)}
+              className="inline-flex items-center gap-1 rounded-xl border border-amber-500/40 bg-amber-500/15 px-2.5 py-2 text-xs font-semibold text-amber-300 hover:bg-amber-500/25 cursor-pointer"
+            >
+              <Dices className="h-3.5 w-3.5" />
+              Spin
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setGameOpen(true)}
+              className="inline-flex items-center gap-1 rounded-xl border border-violet-500/40 bg-violet-500/15 px-2.5 py-2 text-xs font-semibold text-violet-300 hover:bg-violet-500/25 cursor-pointer"
+            >
+              <Gamepad2 className="h-3.5 w-3.5" />
+              Play
+            </button>
+
             <button
               type="button"
               onClick={() => setWaiterOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/15 px-3 py-2 text-xs font-semibold text-sky-300 hover:bg-sky-500 hover:text-slate-950 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-xl border border-sky-500/40 bg-sky-500/15 px-2.5 py-2 text-xs font-semibold text-sky-300 hover:bg-sky-500 hover:text-slate-950 transition-colors cursor-pointer"
             >
               <Hand className="h-3.5 w-3.5" />
               {t.callWaiter}
@@ -379,7 +506,7 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
             <button
               type="button"
               onClick={() => setVegOnly((v) => !v)}
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
                 vegOnly
                   ? 'border-emerald-500 bg-emerald-500/20 text-emerald-300'
                   : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-600'
@@ -397,7 +524,7 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
                 unlockAudio();
                 setKeepSoundActive((v) => !v);
               }}
-              className={`flex h-9 w-9 items-center justify-center rounded-xl border transition-colors cursor-pointer ${
+              className={`flex h-8 w-8 items-center justify-center rounded-xl border transition-colors cursor-pointer ${
                 keepSoundActive
                   ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
                   : 'border-slate-700 bg-slate-900 text-slate-400'
@@ -409,20 +536,29 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
           </div>
         </div>
 
-        {/* Search */}
-        <div className="relative mt-3">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+        {/* Search + Guest Name Tag */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div className="relative sm:col-span-2">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={t.searchPlaceholder}
+              className="w-full rounded-xl border border-slate-800 bg-[#0C0F14] pl-9 pr-4 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-amber-500/60 focus:outline-none"
+            />
+          </div>
           <input
             type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder={t.searchPlaceholder}
-            className="w-full rounded-xl border border-slate-800 bg-[#0C0F14] pl-9 pr-4 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-amber-500/60 focus:outline-none"
+            value={guestName}
+            onChange={(e) => handleGuestNameChange(e.target.value)}
+            placeholder="Your name (for group cart)"
+            className="w-full rounded-xl border border-slate-800 bg-[#0C0F14] px-3 py-2.5 text-xs font-semibold text-sky-200 placeholder:text-slate-500 focus:border-sky-500/60 focus:outline-none"
           />
         </div>
 
         {/* Category Chips */}
-        <div className="mt-3 flex gap-2 overflow-x-auto pb-1">
+        <div className="flex gap-2 overflow-x-auto pb-1">
           {CATEGORIES.map((cat) => (
             <button
               key={cat}
@@ -430,9 +566,10 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
               onClick={() => setCategory(cat)}
               className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                 category === cat
-                  ? 'bg-amber-500 text-slate-950'
+                  ? 'text-slate-950'
                   : 'bg-slate-900 text-slate-300 border border-slate-800 hover:border-slate-600'
               }`}
+              style={category === cat ? { backgroundColor: accentHex } : undefined}
             >
               {cat}
             </button>
@@ -464,7 +601,7 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
                 {statusLabel(activeTableOrders[0].status)}
               </p>
               <p className="truncate text-xs text-slate-400">
-                Tap to track kitchen progress & view open table bill
+                Tap to track live progress, add a tip, or view open bill
               </p>
             </div>
           </div>
@@ -506,92 +643,135 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
 
       {/* Menu Grid */}
       <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        {filteredMenu.map((dish) => (
-          <button
-            key={dish.id}
-            type="button"
-            disabled={!dish.inStock}
-            onClick={() => openDishModal(dish)}
-            className={`group flex flex-col overflow-hidden rounded-2xl border border-slate-800 bg-[#141922] text-left transition-all duration-200 hover:-translate-y-0.5 hover:border-amber-500/50 ${
-              !dish.inStock ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
-            }`}
-          >
-            <div
-              className="relative flex h-36 items-center justify-center overflow-hidden"
-              style={{
-                background: `radial-gradient(circle at 50% 35%, ${dish.gradientFrom}, ${dish.gradientTo})`,
-              }}
+        {filteredMenu.map((dish) => {
+          const estPrep = dish.prepMinutes + queueDelayMins;
+          return (
+            <button
+              key={dish.id}
+              type="button"
+              disabled={!dish.inStock}
+              onClick={() => openDishModal(dish)}
+              className={`group flex flex-col overflow-hidden rounded-2xl border border-slate-800 bg-[#141922] text-left transition-all duration-200 hover:-translate-y-0.5 hover:border-amber-500/50 ${
+                !dish.inStock ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+              }`}
             >
-              <span className="text-6xl transition-transform duration-300 group-hover:scale-110 select-none drop-shadow-xl">
-                {dish.emoji}
-              </span>
-              <span className="absolute top-2.5 right-2.5 rounded-full bg-black/60 backdrop-blur-md border border-amber-400/40 px-2.5 py-0.5 text-[10px] font-bold tracking-wide text-amber-300">
-                3D VIEW
-              </span>
-              {dish.badgeText && (
-                <span className="absolute top-2.5 left-2.5 rounded-full bg-amber-500 px-2.5 py-0.5 text-[10px] font-bold text-slate-950">
-                  {dish.badgeText}
+              <div
+                className="relative flex h-36 items-center justify-center overflow-hidden"
+                style={{
+                  background: `radial-gradient(circle at 50% 35%, ${dish.gradientFrom}, ${dish.gradientTo})`,
+                }}
+              >
+                <span className="text-6xl transition-transform duration-300 group-hover:scale-110 select-none drop-shadow-xl">
+                  {dish.emoji}
                 </span>
-              )}
-              {!dish.inStock && (
-                <div className="absolute inset-0 flex items-center justify-center bg-black/65">
-                  <span className="rounded-lg bg-rose-600 px-3 py-1 text-xs font-bold text-white">
-                    Sold Out
-                  </span>
-                </div>
-              )}
-            </div>
-
-            <div className="flex flex-1 flex-col p-4">
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-1.5">
+                <span className="absolute top-2.5 right-2.5 rounded-full bg-black/60 backdrop-blur-md border border-amber-400/40 px-2.5 py-0.5 text-[10px] font-bold tracking-wide text-amber-300">
+                  3D VIEW
+                </span>
+                {dish.badgeText && (
                   <span
-                    className={`h-3.5 w-3.5 shrink-0 rounded-sm border flex items-center justify-center ${
-                      dish.isVeg ? 'border-emerald-500' : 'border-rose-500'
-                    }`}
+                    className="absolute top-2.5 left-2.5 rounded-full px-2.5 py-0.5 text-[10px] font-bold text-slate-950"
+                    style={{ backgroundColor: accentHex }}
                   >
-                    <span
-                      className={`h-2 w-2 rounded-full ${
-                        dish.isVeg ? 'bg-emerald-500' : 'bg-rose-500'
-                      }`}
-                    />
+                    {dish.badgeText}
                   </span>
-                  <span className="text-[11px] font-medium text-slate-400">{dish.category}</span>
-                </div>
-                <div className="flex items-center gap-1 text-[11px] text-slate-400">
-                  <Clock className="h-3 w-3" />
-                  {dish.prepMinutes}m
-                </div>
-              </div>
-
-              <h3 className="mt-2 text-base font-semibold text-white group-hover:text-amber-200 transition-colors">
-                {dish.name}
-              </h3>
-              <p className="mt-1 line-clamp-2 text-xs text-slate-400 leading-relaxed">
-                {dish.shortDesc}
-              </p>
-
-              <div className="mt-auto flex items-center justify-between pt-3">
-                <span className="text-base font-bold text-amber-400 tabular-nums">
-                  {formatINRShort(dish.price)}
-                </span>
-                <div className="flex items-center gap-2">
-                  {dish.spiceLevel > 0 && (
-                    <span className="inline-flex items-center text-rose-400" title="Spice level">
-                      {Array.from({ length: dish.spiceLevel }).map((_, i) => (
-                        <Flame key={i} className="h-3 w-3" />
-                      ))}
+                )}
+                {!dish.inStock && (
+                  <div className="absolute inset-0 flex items-center justify-center bg-black/65">
+                    <span className="rounded-lg bg-rose-600 px-3 py-1 text-xs font-bold text-white">
+                      Sold Out
                     </span>
-                  )}
-                  <span className="rounded-lg bg-amber-500/15 border border-amber-500/35 px-2.5 py-1 text-xs font-semibold text-amber-300 group-hover:bg-amber-500 group-hover:text-slate-950 transition-colors">
-                    {t.inspectAndAdd}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-1 flex-col p-4">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={`h-3.5 w-3.5 shrink-0 rounded-sm border flex items-center justify-center ${
+                        dish.isVeg ? 'border-emerald-500' : 'border-rose-500'
+                      }`}
+                    >
+                      <span
+                        className={`h-2 w-2 rounded-full ${
+                          dish.isVeg ? 'bg-emerald-500' : 'bg-rose-500'
+                        }`}
+                      />
+                    </span>
+                    <span className="text-[11px] font-medium text-slate-400">{dish.category}</span>
+                  </div>
+                  <div
+                    className="flex items-center gap-1 text-[11px] text-slate-400 tabular-nums"
+                    title={queueDelayMins > 0 ? `Includes +${queueDelayMins}m kitchen queue` : 'Live prep estimate'}
+                  >
+                    <Clock className="h-3 w-3" />
+                    {estPrep}m
+                  </div>
+                </div>
+
+                <h3 className="mt-2 text-base font-semibold text-white group-hover:text-amber-200 transition-colors">
+                  {dish.name}
+                </h3>
+                <p className="mt-1 line-clamp-2 text-xs text-slate-400 leading-relaxed">
+                  {dish.shortDesc}
+                </p>
+
+                <div className="mt-auto flex items-center justify-between pt-3">
+                  <span
+                    className="text-base font-bold tabular-nums"
+                    style={{ color: accentHex }}
+                  >
+                    {formatINRShort(dish.price)}
                   </span>
+                  <div className="flex items-center gap-2">
+                    {dish.spiceLevel > 0 && (
+                      <span className="inline-flex items-center text-rose-400" title="Spice level">
+                        {Array.from({ length: dish.spiceLevel }).map((_, i) => (
+                          <Flame key={i} className="h-3 w-3" />
+                        ))}
+                      </span>
+                    )}
+                    <span className="rounded-lg bg-amber-500/15 border border-amber-500/35 px-2.5 py-1 text-xs font-semibold text-amber-300 group-hover:bg-amber-500 group-hover:text-slate-950 transition-colors">
+                      {t.inspectAndAdd}
+                    </span>
+                  </div>
                 </div>
               </div>
-            </div>
-          </button>
-        ))}
+            </button>
+          );
+        })}
       </div>
+
+      {/* Instamart-Style Order Success Overlay */}
+      {placedOrder && (
+        <OrderSuccessOverlay
+          order={placedOrder}
+          estimatedMinutes={12 + queueDelayMins}
+          onTrack={() => {
+            setPlacedOrder(null);
+            setTrackerOpen(true);
+          }}
+          onPlayGame={() => {
+            setPlacedOrder(null);
+            setGameOpen(true);
+          }}
+        />
+      )}
+
+      {/* Chef's Spin Wheel Modal */}
+      {spinOpen && (
+        <SpinWheelModal
+          menu={state.menu}
+          onPickDish={(dish) => {
+            setSpinOpen(false);
+            openDishModal(dish);
+          }}
+          onClose={() => setSpinOpen(false)}
+        />
+      )}
+
+      {/* Burger Catch Mini-Game */}
+      {gameOpen && <BurgerCatchGame onClose={() => setGameOpen(false)} />}
 
       {/* Waiter Call Modal */}
       {waiterOpen && (
@@ -663,12 +843,13 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
           <button
             type="button"
             onClick={() => setCartOpen(true)}
-            className="mx-auto flex w-full max-w-xl items-center justify-between rounded-2xl bg-amber-500 px-5 py-3.5 text-slate-950 shadow-xl hover:bg-amber-400 transition-colors cursor-pointer"
+            className="mx-auto flex w-full max-w-xl items-center justify-between rounded-2xl px-5 py-3.5 text-slate-950 shadow-xl transition-opacity hover:opacity-95 cursor-pointer"
+            style={{ backgroundColor: accentHex }}
           >
             <div className="flex items-center gap-2.5">
               <ShoppingBag className="h-5 w-5" />
               <span className="text-sm font-bold tabular-nums">
-                {cartCount} Item{cartCount > 1 ? 's' : ''} in Cart
+                {cartCount} Item{cartCount > 1 ? 's' : ''} · Table {tableNumber} Group Cart
               </span>
             </div>
             <span className="text-sm font-extrabold tabular-nums">
@@ -705,12 +886,16 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
                       {selectedDish.isVeg ? 'VEG' : 'NON-VEG'}
                     </span>
                     <span className="text-xs text-slate-400">
-                      {selectedDish.prepMinutes} mins · {selectedDish.calories ?? 'Freshly made'}
+                      ~{selectedDish.prepMinutes + queueDelayMins} mins ·{' '}
+                      {selectedDish.calories ?? 'Freshly made'}
                     </span>
                   </div>
                   <h2 className="mt-1.5 text-xl font-bold text-white">{selectedDish.name}</h2>
                 </div>
-                <span className="text-xl font-bold text-amber-400 tabular-nums shrink-0">
+                <span
+                  className="text-xl font-bold tabular-nums shrink-0"
+                  style={{ color: accentHex }}
+                >
                   {formatINRShort(selectedDish.price)}
                 </span>
               </div>
@@ -758,7 +943,7 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
                   maxLength={140}
-                  placeholder="e.g. Make it extra crispy, serve sauce on the side"
+                  placeholder="e.g. Bina pyaaz, extra crispy, sauce on side"
                   className="mt-1.5 w-full rounded-xl border border-slate-800 bg-[#0C0F14] px-3 py-2.5 text-xs text-white placeholder:text-slate-500 focus:border-amber-500/60 focus:outline-none"
                 />
               </div>
@@ -787,7 +972,8 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
               <button
                 type="button"
                 onClick={handleAddToCart}
-                className="flex-1 rounded-xl bg-amber-500 py-3 px-4 text-sm font-bold text-slate-950 hover:bg-amber-400 transition-colors tabular-nums cursor-pointer"
+                className="flex-1 rounded-xl py-3 px-4 text-sm font-bold text-slate-950 transition-opacity hover:opacity-95 tabular-nums cursor-pointer"
+                style={{ backgroundColor: accentHex }}
               >
                 {t.addToCart} · {formatINRShort(selectedUnitPrice * qty)}
               </button>
@@ -796,15 +982,20 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
         </div>
       )}
 
-      {/* Cart & Checkout Drawer */}
+      {/* Group Cart & Checkout Drawer */}
       {cartOpen && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-0 sm:p-4">
           <div className="flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl border border-slate-800 bg-[#141922] shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
               <div>
-                <h2 className="text-lg font-bold text-white">Your Table {tableNumber} Order</h2>
+                <h2 className="text-lg font-bold text-white flex items-center gap-2">
+                  Table {tableNumber} Group Cart
+                  <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                    Synced Live
+                  </span>
+                </h2>
                 <p className="text-xs text-slate-400">
-                  Pay after eating — choose your preferred method below
+                  Everyone at this table sees items in real time · Pay after eating
                 </p>
               </div>
               <button
@@ -823,7 +1014,14 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
                   className="flex items-start justify-between gap-3 rounded-xl border border-slate-800 bg-[#0C0F14] p-3"
                 >
                   <div className="min-w-0">
-                    <p className="text-sm font-semibold text-white">{item.name}</p>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <p className="text-sm font-semibold text-white">{item.name}</p>
+                      {item.addedBy && (
+                        <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300">
+                          {item.addedBy}
+                        </span>
+                      )}
+                    </div>
                     {item.selectedCustomizations.length > 0 && (
                       <p className="text-[11px] text-amber-300/90 mt-0.5">
                         {item.selectedCustomizations.map((c) => c.label).join(', ')}
@@ -839,7 +1037,7 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
                   <div className="flex items-center rounded-lg border border-slate-700 bg-[#141922]">
                     <button
                       type="button"
-                      onClick={() => updateCartQty(item.cartKey, -1)}
+                      onClick={() => syncService.updateGroupCartQty(tableNumber, item.cartKey, -1)}
                       className="p-1.5 text-slate-300 hover:text-white cursor-pointer"
                     >
                       <Minus className="h-3.5 w-3.5" />
@@ -849,7 +1047,7 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
                     </span>
                     <button
                       type="button"
-                      onClick={() => updateCartQty(item.cartKey, 1)}
+                      onClick={() => syncService.updateGroupCartQty(tableNumber, item.cartKey, 1)}
                       className="p-1.5 text-slate-300 hover:text-white cursor-pointer"
                     >
                       <Plus className="h-3.5 w-3.5" />
@@ -875,7 +1073,9 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
                       >
                         <span className="text-xl">{u.emoji}</span>
                         <div>
-                          <p className="text-[11px] font-bold text-white leading-tight">{u.name.split(' ').slice(0, 2).join(' ')}</p>
+                          <p className="text-[11px] font-bold text-white leading-tight">
+                            {u.name.split(' ').slice(0, 2).join(' ')}
+                          </p>
                           <p className="text-[10px] font-semibold text-amber-300 tabular-nums">
                             + Add ₹{u.price}
                           </p>
@@ -935,7 +1135,7 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
                 </div>
                 <div className="flex justify-between border-t border-slate-800 pt-2 text-sm font-bold text-white">
                   <span>Estimated Total</span>
-                  <span className="tabular-nums text-amber-400">
+                  <span className="tabular-nums" style={{ color: accentHex }}>
                     {formatINR(cartTotals.grandTotal)}
                   </span>
                 </div>
@@ -956,16 +1156,17 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
               <button
                 type="button"
                 onClick={handlePlaceOrder}
-                className="w-full rounded-xl bg-amber-500 py-3.5 text-sm font-bold text-slate-950 hover:bg-amber-400 transition-colors cursor-pointer"
+                className="w-full rounded-xl py-3.5 text-sm font-bold text-slate-950 transition-opacity hover:opacity-95 cursor-pointer"
+                style={{ backgroundColor: accentHex }}
               >
-                {t.placeOrder} · Send to Cashier ({preferredPayment})
+                {t.placeOrder} · Send to Kitchen ({preferredPayment})
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Live Order Tracker Drawer */}
+      {/* Live Order Tracker + Tip Jar Drawer */}
       {trackerOpen && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-0 sm:p-4">
           <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl border border-slate-800 bg-[#141922] shadow-2xl">
@@ -1012,6 +1213,9 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
                       <li key={`${order.id}-${idx}`} className="flex justify-between">
                         <span>
                           {item.quantity}× {item.name}
+                          {item.addedBy && (
+                            <span className="ml-1 text-[10px] text-sky-300">({item.addedBy})</span>
+                          )}
                         </span>
                         <span className="tabular-nums text-slate-400">
                           {formatINRShort(item.lineTotal)}
@@ -1029,15 +1233,54 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
               ))}
 
               {openBill && (
-                <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 space-y-1 text-xs">
-                  <div className="flex justify-between font-bold text-amber-200 text-sm">
-                    <span>Combined Open Table Bill</span>
-                    <span className="tabular-nums">{formatINR(openBill.grandTotal)}</span>
+                <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 space-y-3 text-xs">
+                  <div className="space-y-1">
+                    <div className="flex justify-between font-bold text-amber-200 text-sm">
+                      <span>Combined Open Table Bill</span>
+                      <span className="tabular-nums">{formatINR(openBill.grandTotal)}</span>
+                    </div>
+                    <p className="text-amber-100/75">
+                      Includes {openBill.gstPercent}% GST (CGST {formatINR(openBill.cgst)} + SGST{' '}
+                      {formatINR(openBill.sgst)})
+                      {(openBill.tipAmount ?? 0) > 0
+                        ? ` + ₹${openBill.tipAmount} Staff Tip`
+                        : ''}
+                      .
+                    </p>
                   </div>
-                  <p className="text-amber-100/75">
-                    Includes {openBill.gstPercent}% GST (CGST {formatINR(openBill.cgst)} + SGST{' '}
-                    {formatINR(openBill.sgst)}). Ask cashier to settle after eating.
-                  </p>
+
+                  {/* Tip Jar & Staff Appreciation */}
+                  <div className="rounded-xl border border-emerald-500/30 bg-[#0C0F14]/80 p-3 space-y-2">
+                    <p className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-300">
+                      <Heart className="h-3.5 w-3.5 fill-emerald-400 text-emerald-400" />
+                      Tip Jar — Appreciate the kitchen &amp; staff
+                    </p>
+                    <div className="grid grid-cols-5 gap-1.5">
+                      {[
+                        { label: '₹0', amount: 0 },
+                        { label: '₹20', amount: 20 },
+                        { label: '₹50', amount: 50 },
+                        { label: '₹100', amount: 100 },
+                        { label: '5%', amount: Math.round(baseBillTotal * 0.05) },
+                      ].map((opt) => {
+                        const active = (openBill.tipAmount ?? 0) === opt.amount;
+                        return (
+                          <button
+                            key={opt.label}
+                            type="button"
+                            onClick={() => syncService.setBillTip(openBill.id, opt.amount)}
+                            className={`rounded-lg py-1.5 text-[11px] font-bold tabular-nums cursor-pointer ${
+                              active
+                                ? 'bg-emerald-500 text-slate-950'
+                                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
@@ -1055,9 +1298,7 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
             <span className="rounded-full bg-emerald-500/20 border border-emerald-400/50 px-3 py-1 text-xs font-bold text-emerald-300">
               {t.orderReady} · TABLE {tableNumber}
             </span>
-            <h2 className="mt-3 text-2xl font-extrabold text-white">
-              {t.collectAtCounter}!
-            </h2>
+            <h2 className="mt-3 text-2xl font-extrabold text-white">{t.collectAtCounter}!</h2>
             <p className="mt-1 text-sm text-emerald-200/85">
               Round #{readyToBuzzOrder.roundNumber} is hot and ready for pickup.
             </p>

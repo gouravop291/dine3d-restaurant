@@ -24,8 +24,8 @@ import {
   safeStorageSet,
 } from '../utils/format';
 
-const STORAGE_KEY = 'dine3d_app_state_v2';
-const CHANNEL_NAME = 'dine3d_realtime_sync_v2';
+const STORAGE_KEY = 'dine3d_app_state_v3';
+const CHANNEL_NAME = 'dine3d_realtime_sync_v3';
 const FB_ROOT = 'dine3d';
 
 type StateListener = (state: AppState) => void;
@@ -37,6 +37,7 @@ function createInitialState(): AppState {
     orders: [],
     bills: [],
     tableRequests: [],
+    groupCarts: {},
     terminalRequest: null,
   };
 }
@@ -48,11 +49,18 @@ function sanitizeState(raw: Partial<AppState> | null | undefined): AppState {
     settings: {
       ...base.settings,
       ...(raw.settings ?? {}),
+      branches:
+        Array.isArray(raw.settings?.branches) && raw.settings.branches.length > 0
+          ? raw.settings.branches
+          : base.settings.branches,
     },
     menu: Array.isArray(raw.menu) && raw.menu.length > 0 ? raw.menu : base.menu,
     orders: Array.isArray(raw.orders) ? raw.orders : [],
-    bills: Array.isArray(raw.bills) ? raw.bills : [],
+    bills: Array.isArray(raw.bills)
+      ? raw.bills.map((b) => ({ ...b, tipAmount: b.tipAmount ?? 0 }))
+      : [],
     tableRequests: Array.isArray(raw.tableRequests) ? raw.tableRequests : [],
+    groupCarts: raw.groupCarts && typeof raw.groupCarts === 'object' ? raw.groupCarts : {},
     terminalRequest: raw.terminalRequest ?? null,
   };
 }
@@ -123,6 +131,7 @@ class SyncService {
               orders: firebaseList<Order>(val.orders),
               bills: firebaseList<TableBill>(val.bills),
               tableRequests: firebaseList<TableRequest>(val.tableRequests),
+              groupCarts: (val.groupCarts as Record<string, CartItem[]> | undefined) ?? {},
               terminalRequest: (val.terminalRequest as CardTerminalRequest | null) ?? null,
             });
             safeStorageSet(STORAGE_KEY, this.state);
@@ -163,7 +172,7 @@ class SyncService {
               this.state = sanitizeState(parsed);
               this.emit();
             } catch {
-              // Ignore malformed payload
+              // Ignore
             }
           }
         });
@@ -194,7 +203,7 @@ class SyncService {
       try {
         listener(this.state);
       } catch {
-        // Protect listener loop
+        // Ignore listener error
       }
     }
   }
@@ -204,7 +213,7 @@ class SyncService {
     safeStorageSet(STORAGE_KEY, next);
     if (this.mode === 'LIVE' && this.db) {
       void set(ref(this.db, FB_ROOT), next).catch(() => {
-        // Keep local copy
+        // Keep local copy for offline queue
       });
     } else {
       try {
@@ -214,6 +223,52 @@ class SyncService {
       }
     }
     this.emit();
+  }
+
+  /** Shared Group Table Cart */
+  public addToGroupCart(tableNumber: number, item: CartItem): void {
+    const key = String(tableNumber);
+    const current = this.state.groupCarts[key] ?? [];
+    const existing = current.find((i) => i.cartKey === item.cartKey);
+    const nextList = existing
+      ? current.map((i) =>
+          i.cartKey === item.cartKey
+            ? { ...i, quantity: Math.min(30, i.quantity + item.quantity) }
+            : i
+        )
+      : [...current, item];
+    this.persist({
+      ...this.state,
+      groupCarts: {
+        ...this.state.groupCarts,
+        [key]: nextList,
+      },
+    });
+  }
+
+  public updateGroupCartQty(tableNumber: number, cartKey: string, delta: number): void {
+    const key = String(tableNumber);
+    const current = this.state.groupCarts[key] ?? [];
+    const nextList = current
+      .map((i) => (i.cartKey === cartKey ? { ...i, quantity: i.quantity + delta } : i))
+      .filter((i) => i.quantity > 0);
+    this.persist({
+      ...this.state,
+      groupCarts: {
+        ...this.state.groupCarts,
+        [key]: nextList,
+      },
+    });
+  }
+
+  public clearGroupCart(tableNumber: number): void {
+    const key = String(tableNumber);
+    const nextCarts = { ...this.state.groupCarts };
+    delete nextCarts[key];
+    this.persist({
+      ...this.state,
+      groupCarts: nextCarts,
+    });
   }
 
   public placeOrder(params: {
@@ -247,6 +302,7 @@ class SyncService {
         note: cartItem.note.trim().slice(0, 140),
         isVeg: canonicalDish.isVeg,
         lineTotal: Number((unitPrice * qty).toFixed(2)),
+        addedBy: cartItem.addedBy,
       });
     }
 
@@ -276,11 +332,14 @@ class SyncService {
       params.tableNumber,
       params.preferredPayment
     );
+    const nextCarts = { ...this.state.groupCarts };
+    delete nextCarts[String(params.tableNumber)];
 
     this.persist({
       ...this.state,
       orders: nextOrders,
       bills: nextBills,
+      groupCarts: nextCarts,
     });
     return newOrder;
   }
@@ -328,6 +387,7 @@ class SyncService {
     const totals = calculateBillTotals(combinedItems, this.state.settings.gstPercent);
 
     if (existingOpen) {
+      const tip = existingOpen.tipAmount ?? 0;
       return bills.map((b) =>
         b.id === existingOpen.id
           ? {
@@ -339,7 +399,7 @@ class SyncService {
               cgst: totals.cgst,
               sgst: totals.sgst,
               roundOff: totals.roundOff,
-              grandTotal: totals.grandTotal,
+              grandTotal: totals.grandTotal + tip,
               paymentMethod: preferredPayment ?? b.paymentMethod,
             }
           : b
@@ -357,6 +417,7 @@ class SyncService {
       cgst: totals.cgst,
       sgst: totals.sgst,
       roundOff: totals.roundOff,
+      tipAmount: 0,
       grandTotal: totals.grandTotal,
       paymentMethod: preferredPayment ?? unpaidOrders[0].preferredPayment,
       status: 'OPEN',
@@ -365,23 +426,39 @@ class SyncService {
     return [newBill, ...bills];
   }
 
-  public updateOrderStatus(orderId: string, status: Order['status']): void {
-    const now = Date.now();
-    const nextOrders = this.state.orders.map((order) => {
-      if (order.id !== orderId) return order;
-      return {
-        ...order,
-        status,
-        startedAt: status === 'IN_PROCESS' ? order.startedAt ?? now : order.startedAt,
-        completedAt: status === 'COMPLETED' ? now : order.completedAt,
-        acknowledgedAt: status === 'ACKNOWLEDGED' ? now : order.acknowledgedAt,
-        snoozedUntil: status === 'ACKNOWLEDGED' || status === 'PAID' ? undefined : order.snoozedUntil,
-        paidAt: status === 'PAID' ? now : order.paidAt,
-      };
-    });
+  public setBillTip(billId: string, tipAmount: number): void {
+    const safeTip = Math.max(0, Math.round(tipAmount));
     this.persist({
       ...this.state,
-      orders: nextOrders,
+      bills: this.state.bills.map((b) => {
+        if (b.id !== billId || b.status !== 'OPEN') return b;
+        const baseTotals = calculateBillTotals(b.items, b.gstPercent);
+        return {
+          ...b,
+          tipAmount: safeTip,
+          grandTotal: baseTotals.grandTotal + safeTip,
+        };
+      }),
+    });
+  }
+
+  public updateOrderStatus(orderId: string, status: Order['status']): void {
+    const now = Date.now();
+    this.persist({
+      ...this.state,
+      orders: this.state.orders.map((order) => {
+        if (order.id !== orderId) return order;
+        return {
+          ...order,
+          status,
+          startedAt: status === 'IN_PROCESS' ? order.startedAt ?? now : order.startedAt,
+          completedAt: status === 'COMPLETED' ? now : order.completedAt,
+          acknowledgedAt: status === 'ACKNOWLEDGED' ? now : order.acknowledgedAt,
+          snoozedUntil:
+            status === 'ACKNOWLEDGED' || status === 'PAID' ? undefined : order.snoozedUntil,
+          paidAt: status === 'PAID' ? now : order.paidAt,
+        };
+      }),
     });
   }
 
@@ -461,7 +538,7 @@ class SyncService {
         cgst: totals.cgst,
         sgst: totals.sgst,
         roundOff: totals.roundOff,
-        grandTotal: totals.grandTotal,
+        grandTotal: totals.grandTotal + (b.tipAmount ?? 0),
       };
     });
     this.persist({

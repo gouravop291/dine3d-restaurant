@@ -2,7 +2,9 @@ import { useMemo, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   BarChart3,
+  Building2,
   Lock,
+  Palette,
   Plus,
   Printer,
   QrCode,
@@ -12,7 +14,14 @@ import {
   Trash2,
   UtensilsCrossed,
 } from 'lucide-react';
-import type { AppState, DishPreset, MenuCategory, MenuItem } from '../types';
+import {
+  BRAND_ACCENT_HEX,
+  type AppState,
+  type BrandAccent,
+  type DishPreset,
+  type MenuCategory,
+  type MenuItem,
+} from '../types';
 import { DISH_PRESET_OPTIONS } from '../three3d/dishes';
 import { syncService } from '../services/syncService';
 import { formatINR, formatINRShort, generateId, hashPin, verifyPin } from '../utils/format';
@@ -22,6 +31,13 @@ interface AdminViewProps {
 }
 
 const CATEGORIES: MenuCategory[] = ['Starters', 'Mains', 'Fast Food', 'Drinks', 'Desserts'];
+const ACCENT_OPTIONS: { id: BrandAccent; label: string }[] = [
+  { id: 'amber', label: 'Amber' },
+  { id: 'emerald', label: 'Emerald' },
+  { id: 'rose', label: 'Rose' },
+  { id: 'sky', label: 'Sky' },
+  { id: 'violet', label: 'Violet' },
+];
 
 export function AdminView({ state }: AdminViewProps) {
   const [unlocked, setUnlocked] = useState(false);
@@ -46,6 +62,11 @@ export function AdminView({ state }: AdminViewProps) {
   const [newCashierPin, setNewCashierPin] = useState('');
   const [newKitchenPin, setNewKitchenPin] = useState('');
 
+  // Multi-branch add form
+  const [newBranchName, setNewBranchName] = useState('');
+  const [newBranchCity, setNewBranchCity] = useState('Indore');
+  const [newBranchAddress, setNewBranchAddress] = useState('');
+
   const [editingId, setEditingId] = useState<string | null>(null);
   const [dishName, setDishName] = useState('');
   const [dishDesc, setDishDesc] = useState('');
@@ -58,6 +79,7 @@ export function AdminView({ state }: AdminViewProps) {
   const analytics = useMemo(() => {
     const paid = state.bills.filter((b) => b.status === 'PAID');
     const revenue = paid.reduce((acc, b) => acc + b.grandTotal, 0);
+    const tips = paid.reduce((acc, b) => acc + (b.tipAmount ?? 0), 0);
     const avgBill = paid.length > 0 ? revenue / paid.length : 0;
     const byDish = new Map<string, { name: string; qty: number; rev: number }>();
     const byPay = { UPI: 0, CASH: 0, CARD: 0 };
@@ -75,7 +97,7 @@ export function AdminView({ state }: AdminViewProps) {
       .sort((a, b) => b.qty - a.qty)
       .slice(0, 6);
     const maxQty = Math.max(1, ...topDishes.map((d) => d.qty));
-    return { revenue, billsCount: paid.length, avgBill, byPay, topDishes, maxQty };
+    return { revenue, tips, billsCount: paid.length, avgBill, byPay, topDishes, maxQty };
   }, [state.bills]);
 
   const handleUnlock = async (e: React.FormEvent) => {
@@ -85,13 +107,32 @@ export function AdminView({ state }: AdminViewProps) {
       setUnlocked(true);
       setPinError('');
     } else {
-      setPinError('Incorrect PIN. Default Admin PIN is 1234.');
+      setPinError('Incorrect PIN. Default Owner PIN is 1234.');
     }
   };
 
   const flashSaved = (msg: string) => {
     setSavedMsg(msg);
     window.setTimeout(() => setSavedMsg(null), 2400);
+  };
+
+  const handleAddBranch = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newBranchName.trim()) return;
+    const branch = {
+      id: generateId('branch'),
+      name: newBranchName.trim(),
+      city: newBranchCity.trim() || 'Indore',
+      address: newBranchAddress.trim() || state.settings.address,
+    };
+    syncService.updateSettings({
+      branches: [...state.settings.branches, branch],
+      activeBranchId: branch.id,
+      address: branch.address,
+    });
+    setNewBranchName('');
+    setNewBranchAddress('');
+    flashSaved(`Added & switched to ${branch.name}`);
   };
 
   const handleSaveSettings = async (e: React.FormEvent) => {
@@ -199,14 +240,14 @@ export function AdminView({ state }: AdminViewProps) {
       <div className="mx-auto flex min-h-[70vh] max-w-sm items-center justify-center px-4">
         <form
           onSubmit={handleUnlock}
-          className="w-full rounded-3xl border border-slate-800 bg-[#141922] p-6 text-center shadow-2xl space-y-4"
+          className="w-full rounded-3xl border border-violet-500/35 bg-[#141922] p-6 text-center shadow-2xl space-y-4"
         >
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-400">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-violet-500/20 text-violet-300">
             <Lock className="h-6 w-6" />
           </div>
           <div>
-            <h1 className="text-lg font-bold text-white">Admin & Analytics Access</h1>
-            <p className="mt-1 text-xs text-slate-400">Default Admin PIN: 1234</p>
+            <h1 className="text-lg font-bold text-white">Owner HQ Access</h1>
+            <p className="mt-1 text-xs text-slate-400">Default Owner PIN: 1234</p>
           </div>
           <input
             type="password"
@@ -214,14 +255,14 @@ export function AdminView({ state }: AdminViewProps) {
             value={pinInput}
             onChange={(e) => setPinInput(e.target.value)}
             placeholder="PIN (1234)"
-            className="w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-4 py-3 text-center text-lg font-bold tracking-[0.35em] text-white focus:border-amber-500 focus:outline-none"
+            className="w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-4 py-3 text-center text-lg font-bold tracking-[0.35em] text-white focus:border-violet-500 focus:outline-none"
           />
           {pinError && <p className="text-xs text-rose-400">{pinError}</p>}
           <button
             type="submit"
-            className="w-full rounded-xl bg-amber-500 py-3 text-sm font-bold text-slate-950 hover:bg-amber-400 cursor-pointer"
+            className="w-full rounded-xl bg-violet-500 py-3 text-sm font-bold text-white hover:bg-violet-400 cursor-pointer"
           >
-            Unlock Admin
+            Unlock Owner HQ
           </button>
         </form>
       </div>
@@ -230,10 +271,13 @@ export function AdminView({ state }: AdminViewProps) {
 
   return (
     <div className="mx-auto max-w-5xl px-4 py-5 pb-16 space-y-5">
-      <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-[#141922] p-4">
+      {/* Owner HQ Top Bar + Multi-Branch & Brand Accent */}
+      <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-violet-500/30 bg-[#141922] p-4">
         <div>
-          <h1 className="text-xl font-bold text-white">Admin, Analytics & QR Studio</h1>
-          <p className="text-xs text-slate-400">Manage revenue insights, staff PINs, menu & table QR sheets</p>
+          <h1 className="text-xl font-bold text-white">Owner HQ · Multi-Branch Studio</h1>
+          <p className="text-xs text-slate-400">
+            Analytics, white-label branding, outlets, staff PINs, menu &amp; printable QR sheets
+          </p>
         </div>
         <div className="flex flex-wrap gap-2">
           <button
@@ -241,7 +285,7 @@ export function AdminView({ state }: AdminViewProps) {
             onClick={() => setTab('analytics')}
             className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold cursor-pointer ${
               tab === 'analytics'
-                ? 'bg-amber-500 text-slate-950'
+                ? 'bg-violet-500 text-white'
                 : 'border border-slate-700 bg-slate-900 text-slate-300'
             }`}
           >
@@ -253,19 +297,19 @@ export function AdminView({ state }: AdminViewProps) {
             onClick={() => setTab('settings')}
             className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold cursor-pointer ${
               tab === 'settings'
-                ? 'bg-amber-500 text-slate-950'
+                ? 'bg-violet-500 text-white'
                 : 'border border-slate-700 bg-slate-900 text-slate-300'
             }`}
           >
             <Settings className="h-3.5 w-3.5" />
-            Settings
+            Settings &amp; Brands
           </button>
           <button
             type="button"
             onClick={() => setTab('menu')}
             className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold cursor-pointer ${
               tab === 'menu'
-                ? 'bg-amber-500 text-slate-950'
+                ? 'bg-violet-500 text-white'
                 : 'border border-slate-700 bg-slate-900 text-slate-300'
             }`}
           >
@@ -277,13 +321,71 @@ export function AdminView({ state }: AdminViewProps) {
             onClick={() => setTab('qr')}
             className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold cursor-pointer ${
               tab === 'qr'
-                ? 'bg-amber-500 text-slate-950'
+                ? 'bg-violet-500 text-white'
                 : 'border border-slate-700 bg-slate-900 text-slate-300'
             }`}
           >
             <QrCode className="h-3.5 w-3.5" />
             QR Stickers
           </button>
+        </div>
+      </div>
+
+      {/* Live Multi-Branch Switcher & White-Label Brand Accent Bar */}
+      <div className="no-print grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div className="rounded-2xl border border-slate-800 bg-[#141922] p-3.5 flex flex-wrap items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-300">
+            <Building2 className="h-4 w-4 text-violet-400" />
+            Active Outlet:
+          </span>
+          <select
+            value={state.settings.activeBranchId}
+            onChange={(e) => {
+              const found = state.settings.branches.find((b) => b.id === e.target.value);
+              if (found) {
+                syncService.updateSettings({ activeBranchId: found.id, address: found.address });
+                flashSaved(`Switched active outlet to ${found.name}`);
+              }
+            }}
+            className="flex-1 min-w-[200px] rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-1.5 text-xs font-semibold text-white"
+          >
+            {state.settings.branches.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name} ({b.city})
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="rounded-2xl border border-slate-800 bg-[#141922] p-3.5 flex flex-wrap items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-300">
+            <Palette className="h-4 w-4 text-amber-400" />
+            Brand Theme:
+          </span>
+          <div className="flex items-center gap-1.5">
+            {ACCENT_OPTIONS.map((opt) => {
+              const hex = BRAND_ACCENT_HEX[opt.id];
+              const active = state.settings.brandAccent === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    syncService.updateSettings({ brandAccent: opt.id });
+                    flashSaved(`Theme accent switched to ${opt.label}`);
+                  }}
+                  className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-bold border cursor-pointer ${
+                    active
+                      ? 'border-white text-white bg-white/10'
+                      : 'border-slate-700 text-slate-400 bg-[#0C0F14]'
+                  }`}
+                >
+                  <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: hex }} />
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 
@@ -304,9 +406,9 @@ export function AdminView({ state }: AdminViewProps) {
               </p>
             </div>
             <div className="rounded-2xl border border-slate-800 bg-[#141922] p-4">
-              <p className="text-xs text-slate-400">Settled Bills</p>
-              <p className="mt-1 text-2xl font-bold text-white tabular-nums">
-                {analytics.billsCount}
+              <p className="text-xs text-slate-400">Staff Tips Collected</p>
+              <p className="mt-1 text-2xl font-bold text-rose-400 tabular-nums">
+                {formatINR(analytics.tips)}
               </p>
             </div>
             <div className="rounded-2xl border border-slate-800 bg-[#141922] p-4">
@@ -376,155 +478,205 @@ export function AdminView({ state }: AdminViewProps) {
         </div>
       )}
 
-      {/* SETTINGS TAB */}
+      {/* SETTINGS & MULTI-BRANCH TAB */}
       {tab === 'settings' && (
-        <form
-          onSubmit={handleSaveSettings}
-          className="rounded-2xl border border-slate-800 bg-[#141922] p-5 space-y-4"
-        >
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="text-xs font-semibold text-slate-400">Restaurant Name</label>
+        <div className="space-y-4">
+          <form
+            onSubmit={handleAddBranch}
+            className="rounded-2xl border border-violet-500/30 bg-[#141922] p-5 space-y-3"
+          >
+            <h2 className="text-sm font-bold text-white flex items-center gap-2">
+              <Building2 className="h-4 w-4 text-violet-400" />
+              Add New Branch / Outlet
+            </h2>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <input
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2.5 text-sm text-white"
+                value={newBranchName}
+                onChange={(e) => setNewBranchName(e.target.value)}
+                placeholder="Outlet Name (e.g. Bhawarkua)"
+                className="rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2 text-xs text-white"
+              />
+              <input
+                value={newBranchCity}
+                onChange={(e) => setNewBranchCity(e.target.value)}
+                placeholder="City"
+                className="rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2 text-xs text-white"
+              />
+              <input
+                value={newBranchAddress}
+                onChange={(e) => setNewBranchAddress(e.target.value)}
+                placeholder="Street Address"
+                className="rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2 text-xs text-white"
               />
             </div>
-            <div>
-              <label className="text-xs font-semibold text-slate-400">Tagline</label>
-              <input
-                value={tagline}
-                onChange={(e) => setTagline(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2.5 text-sm text-white"
-              />
-            </div>
-            <div className="sm:col-span-2">
-              <label className="text-xs font-semibold text-slate-400">Address (on Bills)</label>
-              <input
-                value={address}
-                onChange={(e) => setAddress(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2.5 text-sm text-white"
-              />
-            </div>
-            <div>
-              <label className="text-xs font-semibold text-slate-400">Merchant UPI ID</label>
-              <input
-                value={merchantUpiId}
-                onChange={(e) => setMerchantUpiId(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2.5 text-sm text-white font-mono"
-              />
-            </div>
-            <div>
-              <label className="text-xs font-semibold text-slate-400">Google Maps Review URL (WhatsApp Receipt)</label>
-              <input
-                value={googleReviewUrl}
-                onChange={(e) => setGoogleReviewUrl(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2.5 text-sm text-white"
-              />
-            </div>
-            <div>
-              <label className="text-xs font-semibold text-slate-400">GSTIN</label>
-              <input
-                value={gstin}
-                onChange={(e) => setGstin(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2.5 text-sm text-white font-mono"
-              />
-            </div>
-            <div>
-              <label className="text-xs font-semibold text-slate-400">GST % (Split CGST/SGST)</label>
-              <input
-                type="number"
-                step="0.5"
-                value={gstPercent}
-                onChange={(e) => setGstPercent(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2.5 text-sm text-white tabular-nums"
-              />
-            </div>
-            <div>
-              <label className="text-xs font-semibold text-slate-400">Default Snooze (Seconds)</label>
-              <input
-                type="number"
-                min={5}
-                value={defaultSnoozeSeconds}
-                onChange={(e) => setDefaultSnoozeSeconds(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2.5 text-sm text-white tabular-nums"
-              />
-            </div>
-            <div>
-              <label className="text-xs font-semibold text-slate-400">Table Count (1–20)</label>
-              <input
-                type="number"
-                min={1}
-                max={20}
-                value={tableCount}
-                onChange={(e) => setTableCount(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2.5 text-sm text-white tabular-nums"
-              />
-            </div>
-            <div>
-              <label className="text-xs font-semibold text-slate-400">Admin PIN (default 1234)</label>
-              <input
-                type="password"
-                value={newPin}
-                onChange={(e) => setNewPin(e.target.value)}
-                placeholder="New Admin PIN"
-                className="mt-1 w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2.5 text-sm text-white"
-              />
-            </div>
-            <div>
-              <label className="text-xs font-semibold text-slate-400">Cashier PIN (default 2222)</label>
-              <input
-                type="password"
-                value={newCashierPin}
-                onChange={(e) => setNewCashierPin(e.target.value)}
-                placeholder="New Cashier PIN"
-                className="mt-1 w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2.5 text-sm text-white"
-              />
-            </div>
-            <div>
-              <label className="text-xs font-semibold text-slate-400">Kitchen PIN (default 3333)</label>
-              <input
-                type="password"
-                value={newKitchenPin}
-                onChange={(e) => setNewKitchenPin(e.target.value)}
-                placeholder="New Kitchen PIN"
-                className="mt-1 w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2.5 text-sm text-white"
-              />
-            </div>
-          </div>
-
-          <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={soundEnabled}
-              onChange={(e) => setSoundEnabled(e.target.checked)}
-              className="h-4 w-4 rounded accent-amber-500"
-            />
-            Enable default chimes across Customer, Cashier & Terminal
-          </label>
-
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
-            <button
-              type="button"
-              onClick={() => {
-                syncService.resetDemoData();
-                flashSaved('Demo data reset to defaults.');
-              }}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-xs font-bold text-rose-300 cursor-pointer"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              Reset Demo Data
-            </button>
             <button
               type="submit"
-              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-5 py-2.5 text-xs font-extrabold text-slate-950 cursor-pointer"
+              className="rounded-xl bg-violet-500 px-4 py-2 text-xs font-bold text-white hover:bg-violet-400 cursor-pointer"
             >
-              <Save className="h-4 w-4" />
-              Save Settings
+              + Add &amp; Activate Outlet
             </button>
-          </div>
-        </form>
+          </form>
+
+          <form
+            onSubmit={handleSaveSettings}
+            className="rounded-2xl border border-slate-800 bg-[#141922] p-5 space-y-4"
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="text-xs font-semibold text-slate-400">Restaurant Name</label>
+                <input
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2.5 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-400">Tagline</label>
+                <input
+                  value={tagline}
+                  onChange={(e) => setTagline(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2.5 text-sm text-white"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="text-xs font-semibold text-slate-400">Address (on Bills)</label>
+                <input
+                  value={address}
+                  onChange={(e) => setAddress(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2.5 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-400">Merchant UPI ID</label>
+                <input
+                  value={merchantUpiId}
+                  onChange={(e) => setMerchantUpiId(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2.5 text-sm text-white font-mono"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-400">
+                  Google Maps Review URL (WhatsApp Receipt)
+                </label>
+                <input
+                  value={googleReviewUrl}
+                  onChange={(e) => setGoogleReviewUrl(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2.5 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-400">GSTIN</label>
+                <input
+                  value={gstin}
+                  onChange={(e) => setGstin(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2.5 text-sm text-white font-mono"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-400">
+                  GST % (Split CGST/SGST)
+                </label>
+                <input
+                  type="number"
+                  step="0.5"
+                  value={gstPercent}
+                  onChange={(e) => setGstPercent(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2.5 text-sm text-white tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-400">
+                  Default Snooze (Seconds)
+                </label>
+                <input
+                  type="number"
+                  min={5}
+                  value={defaultSnoozeSeconds}
+                  onChange={(e) => setDefaultSnoozeSeconds(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2.5 text-sm text-white tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-400">Table Count (1–20)</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={20}
+                  value={tableCount}
+                  onChange={(e) => setTableCount(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2.5 text-sm text-white tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-400">
+                  Owner PIN (default 1234)
+                </label>
+                <input
+                  type="password"
+                  value={newPin}
+                  onChange={(e) => setNewPin(e.target.value)}
+                  placeholder="New Owner PIN"
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2.5 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-400">
+                  Cashier PIN (default 2222)
+                </label>
+                <input
+                  type="password"
+                  value={newCashierPin}
+                  onChange={(e) => setNewCashierPin(e.target.value)}
+                  placeholder="New Cashier PIN"
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2.5 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-400">
+                  Kitchen PIN (default 3333)
+                </label>
+                <input
+                  type="password"
+                  value={newKitchenPin}
+                  onChange={(e) => setNewKitchenPin(e.target.value)}
+                  placeholder="New Kitchen PIN"
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2.5 text-sm text-white"
+                />
+              </div>
+            </div>
+
+            <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={soundEnabled}
+                onChange={(e) => setSoundEnabled(e.target.checked)}
+                className="h-4 w-4 rounded accent-amber-500"
+              />
+              Enable default chimes across Customer, Kitchen, Cashier &amp; Terminal
+            </label>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => {
+                  syncService.resetDemoData();
+                  flashSaved('Demo data reset to defaults.');
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-xs font-bold text-rose-300 cursor-pointer"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Reset Demo Data
+              </button>
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-5 py-2.5 text-xs font-extrabold text-slate-950 cursor-pointer"
+              >
+                <Save className="h-4 w-4" />
+                Save Settings
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
       {/* MENU EDITOR TAB */}
@@ -672,7 +824,8 @@ export function AdminView({ state }: AdminViewProps) {
           <div className="no-print flex items-center justify-between rounded-2xl border border-slate-800 bg-[#141922] p-4">
             <p className="text-xs text-slate-300">
               Generating <strong className="text-white">{state.settings.tableCount}</strong>{' '}
-              printable table QR stickers linked to <span className="font-mono text-amber-300">{origin}/menu?table=X</span>
+              printable table QR stickers linked to{' '}
+              <span className="font-mono text-amber-300">{origin}/menu?table=X</span>
             </p>
             <button
               type="button"
@@ -701,7 +854,7 @@ export function AdminView({ state }: AdminViewProps) {
                   </div>
                   <p className="text-lg font-extrabold text-slate-950">TABLE {tableNum}</p>
                   <p className="text-[10px] font-semibold text-amber-700">
-                    Scan to explore 3D Menu & Order
+                    Scan to explore 3D Menu &amp; Order
                   </p>
                 </div>
               );

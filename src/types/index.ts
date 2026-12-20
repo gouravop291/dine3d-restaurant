@@ -26,6 +26,8 @@ export type SyncMode = 'LIVE' | 'DEMO';
 
 export type Language = 'en' | 'hi' | 'hinglish';
 
+export type BrandAccent = 'amber' | 'emerald' | 'rose' | 'sky' | 'violet';
+
 export type TableRequestType = 'WATER' | 'CUTLERY' | 'CLEAN_TABLE' | 'BILL';
 
 export interface TableRequest {
@@ -35,6 +37,13 @@ export interface TableRequest {
   status: 'OPEN' | 'RESOLVED';
   createdAt: number;
   resolvedAt?: number;
+}
+
+export interface Branch {
+  id: string;
+  name: string;
+  city: string;
+  address: string;
 }
 
 export interface CustomizationOption {
@@ -55,7 +64,6 @@ export interface MenuItem {
   prepMinutes: number;
   inStock: boolean;
   preset: DishPreset;
-  /** Optional external .glb photogrammetry model URL for AR <model-viewer> */
   modelUrl?: string;
   accentColor: string;
   badgeText?: string;
@@ -77,6 +85,7 @@ export interface CartItem {
   note: string;
   isVeg: boolean;
   preset: DishPreset;
+  addedBy?: string;
 }
 
 export interface OrderItemSnapshot {
@@ -88,6 +97,7 @@ export interface OrderItemSnapshot {
   note: string;
   isVeg: boolean;
   lineTotal: number;
+  addedBy?: string;
 }
 
 export interface Order {
@@ -118,6 +128,7 @@ export interface TableBill {
   cgst: number;
   sgst: number;
   roundOff: number;
+  tipAmount: number;
   grandTotal: number;
   paymentMethod: PaymentMethod;
   status: 'OPEN' | 'PAID';
@@ -158,6 +169,9 @@ export interface RestaurantSettings {
   tableCount: number;
   soundEnabled: boolean;
   requireStaffPin: boolean;
+  brandAccent: BrandAccent;
+  activeBranchId: string;
+  branches: Branch[];
   adminPinHash: string;
   cashierPinHash: string;
   kitchenPinHash: string;
@@ -169,8 +183,33 @@ export interface AppState {
   orders: Order[];
   bills: TableBill[];
   tableRequests: TableRequest[];
+  /** Shared live group cart keyed by tableNumber string */
+  groupCarts: Record<string, CartItem[]>;
   terminalRequest: CardTerminalRequest | null;
 }
+
+export const BRAND_ACCENT_HEX: Record<BrandAccent, string> = {
+  amber: '#F59E0B',
+  emerald: '#10B981',
+  rose: '#F43F5E',
+  sky: '#38BDF8',
+  violet: '#A855F7',
+};
+
+export const DEFAULT_BRANCHES: Branch[] = [
+  {
+    id: 'branch-indore-1',
+    name: 'Saffron & Ember — Vijay Nagar',
+    city: 'Indore',
+    address: '14, Residency Courtyard, Indore, MP 452001',
+  },
+  {
+    id: 'branch-indore-2',
+    name: 'Saffron & Ember — Palasia',
+    city: 'Indore',
+    address: '88, New Palasia High Street, Indore, MP 452001',
+  },
+];
 
 export const DEFAULT_SETTINGS: RestaurantSettings = {
   name: 'Saffron & Ember Bistro',
@@ -184,10 +223,10 @@ export const DEFAULT_SETTINGS: RestaurantSettings = {
   tableCount: 12,
   soundEnabled: true,
   requireStaffPin: false,
-  // SHA-256 of "1234"
+  brandAccent: 'amber',
+  activeBranchId: 'branch-indore-1',
+  branches: DEFAULT_BRANCHES,
   adminPinHash: '03ac674216f3e15c761ee1a5e255f067953623c8b388b4459e13f978d7c846f4',
-  // SHA-256 of "2222"
   cashierPinHash: 'edee29f882543b956620b26d0ee0e7e950399b1c4222f5de05e06425b4c995e9',
-  // SHA-256 of "3333"
   kitchenPinHash: '318aee3fed8c9d040d35a7fc1fa776fb31303833aa2de885354ddf3d44d8fb69',
 };

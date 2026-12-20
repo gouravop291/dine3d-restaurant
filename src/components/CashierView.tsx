@@ -9,6 +9,8 @@ import {
   CreditCard,
   ExternalLink,
   Hand,
+  Heart,
+  LayoutGrid,
   MessageCircle,
   Printer,
   Receipt,
@@ -19,7 +21,14 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import type { AppState, Language, Order, PaymentMethod, TableBill, TableRequestType } from '../types';
+import type {
+  AppState,
+  Language,
+  Order,
+  PaymentMethod,
+  TableBill,
+  TableRequestType,
+} from '../types';
 import { syncService } from '../services/syncService';
 import { cardTerminalAdapter } from '../services/cardTerminalAdapter';
 import {
@@ -50,7 +59,7 @@ const REQ_LABELS: Record<TableRequestType, string> = {
 
 export function CashierView({ state, onNavigate, lang }: CashierViewProps) {
   const t = getT(lang);
-  const [activeTab, setActiveTab] = useState<'board' | 'sales'>('board');
+  const [activeTab, setActiveTab] = useState<'board' | 'floor' | 'sales'>('board');
   const [mobileCol, setMobileCol] = useState<'NEW' | 'IN_PROCESS' | 'COMPLETED' | 'BILLS'>('NEW');
   const [now, setNow] = useState(Date.now());
   const [selectedBillId, setSelectedBillId] = useState<string | null>(null);
@@ -103,6 +112,28 @@ export function CashierView({ state, onNavigate, lang }: CashierViewProps) {
         .sort((a, b) => b.createdAt - a.createdAt),
     [state.tableRequests]
   );
+
+  // Table Occupancy Heatmap status computation
+  const tableHeatmap = useMemo(() => {
+    const count = Math.max(1, Math.min(20, state.settings.tableCount || 12));
+    return Array.from({ length: count }, (_, idx) => {
+      const tableNum = idx + 1;
+      const openBillForTable = openBills.find((b) => b.tableNumber === tableNum);
+      const reqs = openTableRequests.filter((r) => r.tableNumber === tableNum);
+      const hasBillReq = reqs.some((r) => r.type === 'BILL');
+      const hasCleanReq = reqs.some((r) => r.type === 'CLEAN_TABLE');
+      const activeOrders = state.orders.filter(
+        (o) => o.tableNumber === tableNum && o.status !== 'PAID'
+      );
+
+      let status: 'FREE' | 'OCCUPIED' | 'BILL' | 'CLEAN' = 'FREE';
+      if (hasBillReq) status = 'BILL';
+      else if (hasCleanReq) status = 'CLEAN';
+      else if (openBillForTable || activeOrders.length > 0) status = 'OCCUPIED';
+
+      return { tableNum, status, openBillForTable, activeCount: activeOrders.length };
+    });
+  }, [state.settings.tableCount, openBills, openTableRequests, state.orders]);
 
   useEffect(() => {
     if (newOrders.length > prevNewCountRef.current && state.settings.soundEnabled) {
@@ -161,7 +192,8 @@ export function CashierView({ state, onNavigate, lang }: CashierViewProps) {
     syncService.markBillPaid({
       billId: selectedBill.id,
       paymentMethod: 'CASH',
-      cashReceived: cashReceivedNum >= selectedBill.grandTotal ? cashReceivedNum : selectedBill.grandTotal,
+      cashReceived:
+        cashReceivedNum >= selectedBill.grandTotal ? cashReceivedNum : selectedBill.grandTotal,
       changeReturned: changeToReturn,
     });
   };
@@ -170,12 +202,16 @@ export function CashierView({ state, onNavigate, lang }: CashierViewProps) {
     try {
       window.print();
     } catch {
-      // Ignore if print unavailable
+      // Ignore
     }
   };
 
   const perPersonAmount = selectedBill
     ? Number((selectedBill.grandTotal / Math.max(1, splitCount)).toFixed(2))
+    : 0;
+
+  const baseSelectedTotal = selectedBill
+    ? selectedBill.grandTotal - (selectedBill.tipAmount ?? 0)
     : 0;
 
   const upiUri = selectedBill
@@ -193,9 +229,10 @@ export function CashierView({ state, onNavigate, lang }: CashierViewProps) {
       : null;
 
   const salesStats = useMemo(() => {
-    const totals = { revenue: 0, upi: 0, cash: 0, card: 0, count: paidBills.length };
+    const totals = { revenue: 0, tips: 0, upi: 0, cash: 0, card: 0, count: paidBills.length };
     for (const b of paidBills) {
       totals.revenue += b.grandTotal;
+      totals.tips += b.tipAmount ?? 0;
       if (b.paymentMethod === 'UPI') totals.upi += b.grandTotal;
       else if (b.paymentMethod === 'CASH') totals.cash += b.grandTotal;
       else totals.card += b.grandTotal;
@@ -226,11 +263,11 @@ export function CashierView({ state, onNavigate, lang }: CashierViewProps) {
         </div>
       )}
 
-      {/* Cashier Top Bar */}
-      <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-[#141922] p-4">
+      {/* Cashier POS Top Bar */}
+      <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-500/25 bg-[#141922] p-4">
         <div>
           <h1 className="text-xl font-bold text-white flex items-center gap-2">
-            Cashier & Kitchen Tablet
+            Cashier Billing &amp; Floor Desk
             {newOrders.length > 0 && (
               <span className="rounded-full bg-rose-500 px-2.5 py-0.5 text-xs font-extrabold text-white animate-pulse tabular-nums">
                 {newOrders.length} NEW
@@ -238,17 +275,17 @@ export function CashierView({ state, onNavigate, lang }: CashierViewProps) {
             )}
           </h1>
           <p className="text-xs text-slate-400">
-            One-tap order status, KOT tickets, buzz triggers, split bills & WhatsApp receipts
+            Open table bills, live floor heatmap, tip jar, split UPI QR, Cash &amp; Card EDC push
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => setActiveTab('board')}
             className={`rounded-xl px-3.5 py-2 text-xs font-semibold cursor-pointer ${
               activeTab === 'board'
-                ? 'bg-amber-500 text-slate-950'
+                ? 'bg-emerald-500 text-slate-950'
                 : 'border border-slate-700 bg-slate-900 text-slate-300'
             }`}
           >
@@ -256,10 +293,22 @@ export function CashierView({ state, onNavigate, lang }: CashierViewProps) {
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab('floor')}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold cursor-pointer ${
+              activeTab === 'floor'
+                ? 'bg-emerald-500 text-slate-950'
+                : 'border border-slate-700 bg-slate-900 text-slate-300'
+            }`}
+          >
+            <LayoutGrid className="h-3.5 w-3.5" />
+            Floor Map
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('sales')}
             className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold cursor-pointer ${
               activeTab === 'sales'
-                ? 'bg-amber-500 text-slate-950'
+                ? 'bg-emerald-500 text-slate-950'
                 : 'border border-slate-700 bg-slate-900 text-slate-300'
             }`}
           >
@@ -269,7 +318,70 @@ export function CashierView({ state, onNavigate, lang }: CashierViewProps) {
         </div>
       </div>
 
-      {activeTab === 'board' ? (
+      {activeTab === 'floor' ? (
+        /* TABLE OCCUPANCY HEATMAP */
+        <div className="no-print mt-4 space-y-4">
+          <div className="flex flex-wrap items-center gap-3 text-xs font-semibold">
+            <span className="inline-flex items-center gap-1.5 text-emerald-300">
+              <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" /> Free
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-amber-300">
+              <span className="h-2.5 w-2.5 rounded-full bg-amber-500" /> Ordering / Eating
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-rose-300">
+              <span className="h-2.5 w-2.5 rounded-full bg-rose-500" /> Bill Requested
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-sky-300">
+              <span className="h-2.5 w-2.5 rounded-full bg-sky-500" /> Needs Cleaning
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+            {tableHeatmap.map((cell) => {
+              const cls =
+                cell.status === 'BILL'
+                  ? 'border-rose-500/60 bg-rose-950/40 text-rose-200'
+                  : cell.status === 'CLEAN'
+                    ? 'border-sky-500/60 bg-sky-950/40 text-sky-200'
+                    : cell.status === 'OCCUPIED'
+                      ? 'border-amber-500/60 bg-amber-950/35 text-amber-200'
+                      : 'border-emerald-500/40 bg-emerald-950/25 text-emerald-200';
+              const label =
+                cell.status === 'BILL'
+                  ? 'Bill Requested'
+                  : cell.status === 'CLEAN'
+                    ? 'Needs Cleaning'
+                    : cell.status === 'OCCUPIED'
+                      ? `${cell.activeCount} Round${cell.activeCount === 1 ? '' : 's'} Active`
+                      : 'Free Table';
+
+              return (
+                <button
+                  key={cell.tableNum}
+                  type="button"
+                  onClick={() => {
+                    if (cell.openBillForTable) openPayModal(cell.openBillForTable);
+                  }}
+                  className={`rounded-2xl border-2 p-4 text-left transition-transform hover:-translate-y-0.5 cursor-pointer ${cls}`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-lg font-black tabular-nums">T{cell.tableNum}</span>
+                    {cell.openBillForTable && (
+                      <span className="rounded-full bg-black/40 px-2 py-0.5 text-[11px] font-bold tabular-nums">
+                        {formatINRShort(cell.openBillForTable.grandTotal)}
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-2 text-xs font-semibold">{label}</p>
+                  <p className="mt-0.5 text-[10px] opacity-75">
+                    {cell.openBillForTable ? 'Tap to settle bill →' : 'Available'}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : activeTab === 'board' ? (
         <>
           <div className="no-print mt-3 grid grid-cols-4 gap-1.5 lg:hidden">
             {(
@@ -286,7 +398,7 @@ export function CashierView({ state, onNavigate, lang }: CashierViewProps) {
                 onClick={() => setMobileCol(tab.id)}
                 className={`rounded-xl py-2 text-[11px] font-bold cursor-pointer ${
                   mobileCol === tab.id
-                    ? 'bg-amber-500 text-slate-950'
+                    ? 'bg-emerald-500 text-slate-950'
                     : 'bg-[#141922] text-slate-300 border border-slate-800'
                 }`}
               >
@@ -358,7 +470,9 @@ export function CashierView({ state, onNavigate, lang }: CashierViewProps) {
             </div>
 
             {/* Column 2: In Process */}
-            <div className={`${mobileCol === 'IN_PROCESS' ? 'block' : 'hidden'} lg:block space-y-3`}>
+            <div
+              className={`${mobileCol === 'IN_PROCESS' ? 'block' : 'hidden'} lg:block space-y-3`}
+            >
               <h2 className="px-1 text-xs font-bold uppercase tracking-wider text-amber-400">
                 2. In Process ({inProcessOrders.length})
               </h2>
@@ -484,6 +598,7 @@ export function CashierView({ state, onNavigate, lang }: CashierViewProps) {
                   <p className="text-[11px] text-slate-400 tabular-nums">
                     {bill.invoiceNumber} · {bill.orderIds.length} Round
                     {bill.orderIds.length > 1 ? 's' : ''}
+                    {(bill.tipAmount ?? 0) > 0 ? ` · +₹${bill.tipAmount} tip` : ''}
                   </p>
                   <div className="flex items-center justify-between text-sm font-bold text-amber-400 tabular-nums">
                     <span>Grand Total</span>
@@ -519,13 +634,19 @@ export function CashierView({ state, onNavigate, lang }: CashierViewProps) {
         </>
       ) : (
         <div className="no-print mt-4 space-y-5">
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
             <div className="rounded-2xl border border-slate-800 bg-[#141922] p-4">
               <p className="text-xs text-slate-400">Total Revenue</p>
               <p className="mt-1 text-2xl font-bold text-amber-400 tabular-nums">
                 {formatINR(salesStats.revenue)}
               </p>
               <p className="mt-1 text-[11px] text-slate-500">{salesStats.count} closed bills</p>
+            </div>
+            <div className="rounded-2xl border border-slate-800 bg-[#141922] p-4">
+              <p className="text-xs text-slate-400">Staff Tips</p>
+              <p className="mt-1 text-2xl font-bold text-rose-400 tabular-nums">
+                {formatINR(salesStats.tips)}
+              </p>
             </div>
             <div className="rounded-2xl border border-slate-800 bg-[#141922] p-4">
               <p className="text-xs text-slate-400">UPI Collections</p>
@@ -606,7 +727,7 @@ export function CashierView({ state, onNavigate, lang }: CashierViewProps) {
         </div>
       )}
 
-      {/* KOT (Kitchen Order Ticket) Thermal Modal — No Prices */}
+      {/* KOT Thermal Modal */}
       {kotOrder && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
           <div className="w-full max-w-xs rounded-3xl border border-slate-700 bg-[#141922] p-4 space-y-3">
@@ -623,7 +744,9 @@ export function CashierView({ state, onNavigate, lang }: CashierViewProps) {
             <div className="thermal-receipt rounded-xl bg-white p-4 text-slate-950 font-mono text-xs space-y-2">
               <div className="text-center border-b border-dashed border-slate-500 pb-2">
                 <p className="font-black text-sm">*** KOT ***</p>
-                <p className="font-bold">TABLE {kotOrder.tableNumber} · ROUND {kotOrder.roundNumber}</p>
+                <p className="font-bold">
+                  TABLE {kotOrder.tableNumber} · ROUND {kotOrder.roundNumber}
+                </p>
                 <p className="text-[10px]">{formatDateTime(kotOrder.createdAt)}</p>
               </div>
               <div className="space-y-1.5 py-1">
@@ -654,7 +777,7 @@ export function CashierView({ state, onNavigate, lang }: CashierViewProps) {
         </div>
       )}
 
-      {/* Smart Pay Now Modal (UPI QR + Split Bill + Cash Thermal + Card Auto-Push + WhatsApp) */}
+      {/* Smart Pay Now Modal */}
       {selectedBill && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-5">
           <div className="flex max-h-[94vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-slate-800 bg-[#141922] shadow-2xl">
@@ -694,7 +817,7 @@ export function CashierView({ state, onNavigate, lang }: CashierViewProps) {
                       onClick={() => handleSwitchPayMethod(m.id)}
                       className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-bold border transition-colors cursor-pointer ${
                         activePayMethod === m.id
-                          ? 'border-amber-500 bg-amber-500 text-slate-950'
+                          ? 'border-emerald-500 bg-emerald-500 text-slate-950'
                           : 'border-slate-700 bg-[#141922] text-slate-300'
                       }`}
                     >
@@ -752,6 +875,12 @@ export function CashierView({ state, onNavigate, lang }: CashierViewProps) {
                     <span>Round Off</span>
                     <span className="tabular-nums">{selectedBill.roundOff.toFixed(2)}</span>
                   </div>
+                  {(selectedBill.tipAmount ?? 0) > 0 && (
+                    <div className="flex justify-between font-bold text-emerald-700">
+                      <span>Staff Tip</span>
+                      <span className="tabular-nums">+{(selectedBill.tipAmount ?? 0).toFixed(2)}</span>
+                    </div>
+                  )}
                   <div className="flex justify-between border-t border-slate-800 pt-1.5 text-sm font-extrabold">
                     <span>TOTAL</span>
                     <span className="tabular-nums">{formatINR(selectedBill.grandTotal)}</span>
@@ -771,8 +900,39 @@ export function CashierView({ state, onNavigate, lang }: CashierViewProps) {
                 </div>
               </div>
 
-              {/* Right Column: Payment Action Panel + WhatsApp + Split Bill */}
-              <div className="no-print flex flex-col justify-between space-y-4">
+              {/* Right Column: Payment Action Panel + Tip Jar */}
+              <div className="no-print flex flex-col justify-between space-y-3">
+                {selectedBill.status === 'OPEN' && (
+                  <div className="rounded-xl border border-rose-500/30 bg-[#0C0F14] p-2.5 space-y-1.5">
+                    <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase text-rose-300">
+                      <Heart className="h-3 w-3 fill-rose-400 text-rose-400" />
+                      Staff Tip Jar
+                    </span>
+                    <div className="grid grid-cols-5 gap-1">
+                      {[
+                        { label: '₹0', amount: 0 },
+                        { label: '₹20', amount: 20 },
+                        { label: '₹50', amount: 50 },
+                        { label: '₹100', amount: 100 },
+                        { label: '5%', amount: Math.round(baseSelectedTotal * 0.05) },
+                      ].map((opt) => (
+                        <button
+                          key={opt.label}
+                          type="button"
+                          onClick={() => syncService.setBillTip(selectedBill.id, opt.amount)}
+                          className={`rounded-md py-1 text-[10px] font-bold tabular-nums cursor-pointer ${
+                            (selectedBill.tipAmount ?? 0) === opt.amount
+                              ? 'bg-rose-500 text-white'
+                              : 'bg-slate-800 text-slate-300'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {selectedBill.status === 'PAID' ? (
                   <div className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-emerald-500/40 bg-emerald-950/35 p-6 text-center space-y-3">
                     <CheckCircle2 className="h-12 w-12 text-emerald-400" />
@@ -808,7 +968,6 @@ export function CashierView({ state, onNavigate, lang }: CashierViewProps) {
                   </div>
                 ) : activePayMethod === 'UPI' ? (
                   <div className="space-y-3 text-center">
-                    {/* Split Bill Control */}
                     <div className="flex items-center justify-between rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2 text-xs">
                       <span className="inline-flex items-center gap-1.5 text-slate-300 font-semibold">
                         <Users className="h-3.5 w-3.5 text-amber-400" />
@@ -833,7 +992,7 @@ export function CashierView({ state, onNavigate, lang }: CashierViewProps) {
                     </div>
 
                     <div className="mx-auto inline-block rounded-2xl bg-white p-3 shadow-lg">
-                      <QRCodeSVG value={upiUri} size={156} level="M" />
+                      <QRCodeSVG value={upiUri} size={148} level="M" />
                     </div>
                     <p className="text-xs font-bold text-amber-300 tabular-nums">
                       {splitCount > 1
