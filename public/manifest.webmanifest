@@ -1,0 +1,10 @@
+{
+  "name": "Dine3D — Interactive 3D Restaurant Menu",
+  "short_name": "Dine3D",
+  "description": "Scan table QR, inspect interactive 3D physics dishes, order, get buzzed when ready, and pay smart.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0C0F14",
+  "theme_color": "#0C0F14",
+  "icons": []
+}

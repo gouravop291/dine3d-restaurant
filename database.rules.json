@@ -1,0 +1,38 @@
+{
+  "rules": {
+    "dine3d": {
+      "settings": {
+        ".read": true,
+        ".write": "auth != null && auth.token.admin === true"
+      },
+      "menu": {
+        ".read": true,
+        ".write": "auth != null && auth.token.admin === true"
+      },
+      "orders": {
+        ".read": true,
+        ".write": true,
+        "$orderId": {
+          ".validate": "newData.hasChildren(['id', 'tableNumber', 'items', 'status', 'preferredPayment', 'createdAt']) && newData.child('tableNumber').isNumber() && newData.child('tableNumber').val() >= 1 && newData.child('tableNumber').val() <= 100",
+          "status": {
+            ".validate": "newData.isString() && (newData.val() === 'NEW' || newData.val() === 'IN_PROCESS' || newData.val() === 'COMPLETED' || newData.val() === 'ACKNOWLEDGED' || newData.val() === 'PAID')"
+          }
+        }
+      },
+      "bills": {
+        ".read": true,
+        ".write": "auth != null && (auth.token.cashier === true || auth.token.admin === true)",
+        "$billId": {
+          ".validate": "newData.hasChildren(['id', 'tableNumber', 'status', 'grandTotal', 'paymentMethod'])"
+        }
+      },
+      "terminalRequests": {
+        ".read": true,
+        ".write": "auth != null && (auth.token.cashier === true || auth.token.terminal === true || auth.token.admin === true)",
+        "$reqId": {
+          ".validate": "newData.hasChildren(['id', 'billId', 'tableNumber', 'amount', 'status'])"
+        }
+      }
+    }
+  }
+}
