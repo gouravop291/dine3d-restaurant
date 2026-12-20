@@ -1952,6 +1952,7 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
                       ✓ Final Bill sent to Cashier — Ready for Payment!
                     </div>
                   ) : (
+                    <>
                     <div className="rounded-xl border border-slate-700/80 bg-[#0C0F14] p-3 space-y-2.5 text-xs">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-bold text-white">{t.splitBill}</span>
@@ -2049,6 +2050,7 @@ export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewP
                     >
                       Done Eating? Send Final Bill to Cashier →
                     </button>
+                    </>
                   )}
                 </div>
               )}
