@@ -24,6 +24,19 @@ export type TerminalRequestStatus =
 
 export type SyncMode = 'LIVE' | 'DEMO';
 
+export type Language = 'en' | 'hi' | 'hinglish';
+
+export type TableRequestType = 'WATER' | 'CUTLERY' | 'CLEAN_TABLE' | 'BILL';
+
+export interface TableRequest {
+  id: string;
+  tableNumber: number;
+  type: TableRequestType;
+  status: 'OPEN' | 'RESOLVED';
+  createdAt: number;
+  resolvedAt?: number;
+}
+
 export interface CustomizationOption {
   id: string;
   label: string;
@@ -42,7 +55,7 @@ export interface MenuItem {
   prepMinutes: number;
   inStock: boolean;
   preset: DishPreset;
-  /** Optional external .glb photogrammetry model URL for future real scans */
+  /** Optional external .glb photogrammetry model URL for AR <model-viewer> */
   modelUrl?: string;
   accentColor: string;
   badgeText?: string;
@@ -140,10 +153,14 @@ export interface RestaurantSettings {
   gstin: string;
   gstPercent: number;
   merchantUpiId: string;
+  googleReviewUrl: string;
   defaultSnoozeSeconds: number;
   tableCount: number;
   soundEnabled: boolean;
+  requireStaffPin: boolean;
   adminPinHash: string;
+  cashierPinHash: string;
+  kitchenPinHash: string;
 }
 
 export interface AppState {
@@ -151,6 +168,7 @@ export interface AppState {
   menu: MenuItem[];
   orders: Order[];
   bills: TableBill[];
+  tableRequests: TableRequest[];
   terminalRequest: CardTerminalRequest | null;
 }
 
@@ -161,9 +179,15 @@ export const DEFAULT_SETTINGS: RestaurantSettings = {
   gstin: '23AABCS1429B1Z5',
   gstPercent: 5,
   merchantUpiId: 'saffronember@upi',
+  googleReviewUrl: 'https://maps.google.com',
   defaultSnoozeSeconds: 120,
   tableCount: 12,
   soundEnabled: true,
-  // SHA-256 hash of default PIN "1234" (fallback plain check handled in utils/format.ts)
+  requireStaffPin: false,
+  // SHA-256 of "1234"
   adminPinHash: '03ac674216f3e15c761ee1a5e255f067953623c8b388b4459e13f978d7c846f4',
+  // SHA-256 of "2222"
+  cashierPinHash: 'edee29f882543b956620b26d0ee0e7e950399b1c4222f5de05e06425b4c995e9',
+  // SHA-256 of "3333"
+  kitchenPinHash: '318aee3fed8c9d040d35a7fc1fa776fb31303833aa2de885354ddf3d44d8fb69',
 };

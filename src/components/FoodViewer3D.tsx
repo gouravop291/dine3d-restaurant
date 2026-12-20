@@ -10,6 +10,8 @@ import {
   Volume2,
   VolumeX,
   ArrowDownToLine,
+  Box,
+  X,
 } from 'lucide-react';
 import type { MenuItem } from '../types';
 import { buildDishScene } from '../three3d/dishes';
@@ -19,6 +21,7 @@ import { playPhysicsTap, unlockAudio } from '../utils/audio';
 
 interface FoodViewer3DProps {
   dish: MenuItem;
+  activeCustomizationIds?: string[];
   className?: string;
 }
 
@@ -34,11 +37,16 @@ function detectWebGL(): boolean {
   }
 }
 
-export function FoodViewer3D({ dish, className = '' }: FoodViewer3DProps) {
+export function FoodViewer3D({
+  dish,
+  activeCustomizationIds = [],
+  className = '',
+}: FoodViewer3DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const physicsRef = useRef<DishPhysicsWorld | null>(null);
   const turntableRef = useRef<THREE.Group | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const dishRootRef = useRef<THREE.Group | null>(null);
   const defaultCamPosRef = useRef(new THREE.Vector3(0, 2.4, 4.6));
   const defaultTargetRef = useRef(new THREE.Vector3(0, 0.7, 0));
 
@@ -56,6 +64,7 @@ export function FoodViewer3D({ dish, className = '' }: FoodViewer3DProps) {
   const [autoRotate, setAutoRotate] = useState(true);
   const [foleyEnabled, setFoleyEnabled] = useState(false);
   const [garnishCount, setGarnishCount] = useState(0);
+  const [arModalOpen, setArModalOpen] = useState(false);
 
   useEffect(() => {
     autoRotateRef.current = autoRotate;
@@ -64,6 +73,40 @@ export function FoodViewer3D({ dish, className = '' }: FoodViewer3DProps) {
   useEffect(() => {
     foleyEnabledRef.current = foleyEnabled;
   }, [foleyEnabled]);
+
+  // Live 3D topping toggle visual feedback when customizations change
+  useEffect(() => {
+    const root = dishRootRef.current;
+    if (!root) return;
+    const hasExtraCheese =
+      activeCustomizationIds.includes('b-cheese') || activeCustomizationIds.includes('p-burrata');
+    const noOnion =
+      activeCustomizationIds.includes('b-no-onion') || activeCustomizationIds.includes('pt-no-onion');
+    const hasSpicy =
+      activeCustomizationIds.includes('b-spicy') || activeCustomizationIds.includes('f-peri');
+
+    // Scale extra cheese / spicy tint cleanly without rebuilding scene
+    root.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && obj.material instanceof THREE.MeshPhysicalMaterial) {
+        if (obj.material.color.getHex() === 0xf5a623 || obj.material.color.getHex() === 0xfbbf24) {
+          obj.scale.set(hasExtraCheese ? 1.12 : 1, hasExtraCheese ? 1.65 : 1, hasExtraCheese ? 1.12 : 1);
+          obj.material.color.setHex(hasExtraCheese ? 0xfbbf24 : 0xf5a623);
+        }
+        if (obj.material.color.getHex() === 0x9b2c68) {
+          obj.visible = !noOnion;
+        }
+      }
+      if (obj instanceof THREE.Mesh && obj.material instanceof THREE.MeshStandardMaterial) {
+        if (obj.material.color.getHex() === 0xd8b4fe) {
+          obj.visible = !noOnion;
+        }
+        if (obj.material.color.getHex() === 0xe5a93c || obj.material.color.getHex() === 0xeab308) {
+          if (hasSpicy) obj.material.emissive.setHex(0x450a0a);
+          else obj.material.emissive.setHex(0x000000);
+        }
+      }
+    });
+  }, [activeCustomizationIds]);
 
   useEffect(() => {
     if (!detectWebGL()) {
@@ -113,7 +156,6 @@ export function FoodViewer3D({ dish, className = '' }: FoodViewer3DProps) {
     scene.background = new THREE.Color('#0f1218');
     scene.fog = new THREE.Fog('#0f1218', 8.5, 18);
 
-    // PMREM studio environment map
     const pmrem = new THREE.PMREMGenerator(renderer);
     const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
     scene.environment = envTarget.texture;
@@ -121,7 +163,6 @@ export function FoodViewer3D({ dish, className = '' }: FoodViewer3DProps) {
     const camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 40);
     cameraRef.current = camera;
 
-    // Three-point warm studio lighting rig
     const hemi = new THREE.HemisphereLight(0xfff1dd, 0x1e293b, 0.72);
     scene.add(hemi);
 
@@ -144,7 +185,6 @@ export function FoodViewer3D({ dish, className = '' }: FoodViewer3DProps) {
     rimLight.position.set(-4.5, 3.2, -3.5);
     scene.add(rimLight);
 
-    // Grounded dark walnut café tabletop
     const walnut = createWalnutTableTextures();
     const tableMesh = new THREE.Mesh(
       new THREE.CylinderGeometry(7.2, 7.2, 0.2, 48),
@@ -160,7 +200,6 @@ export function FoodViewer3D({ dish, className = '' }: FoodViewer3DProps) {
     tableMesh.receiveShadow = true;
     scene.add(tableMesh);
 
-    // Turntable group holding dish + physics garnishes
     const turntable = new THREE.Group();
     turntableRef.current = turntable;
     scene.add(turntable);
@@ -173,6 +212,7 @@ export function FoodViewer3D({ dish, className = '' }: FoodViewer3DProps) {
     physicsRef.current = physics;
 
     const dishBuilt = buildDishScene(dish.preset, physics);
+    dishRootRef.current = dishBuilt.root;
     turntable.add(dishBuilt.root);
     turntable.add(physics.garnishGroup);
 
@@ -181,7 +221,6 @@ export function FoodViewer3D({ dish, className = '' }: FoodViewer3DProps) {
     camera.position.copy(dishBuilt.cameraPos);
     camera.lookAt(dishBuilt.cameraTarget);
 
-    // Pointer drag-to-spin + tap-to-poke + wheel/pinch zoom
     let dragging = false;
     let movedDist = 0;
     let lastX = 0;
@@ -211,7 +250,6 @@ export function FoodViewer3D({ dish, className = '' }: FoodViewer3DProps) {
     const onPointerUp = (e: PointerEvent) => {
       if (!dragging) return;
       dragging = false;
-      // Short tap pokes the dish with a spring-damper wobble!
       if (movedDist < 7) {
         const rect = renderer.domElement.getBoundingClientRect();
         const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -264,7 +302,6 @@ export function FoodViewer3D({ dish, className = '' }: FoodViewer3DProps) {
     };
     window.addEventListener('resize', onResize);
 
-    // Visibility-aware animation loop
     let rafId = 0;
     let lastTime = performance.now();
     let elapsed = 0;
@@ -287,7 +324,6 @@ export function FoodViewer3D({ dish, className = '' }: FoodViewer3DProps) {
       physics.step(dt);
       dishBuilt.particles?.update(dt, elapsed);
 
-      // Momentum turntable decay
       if (!dragging) {
         turntable.rotation.y += spinVelRef.current * dt * 10;
         spinVelRef.current *= Math.pow(0.08, dt);
@@ -328,6 +364,7 @@ export function FoodViewer3D({ dish, className = '' }: FoodViewer3DProps) {
 
       dishBuilt.particles?.dispose();
       physics.dispose();
+      dishRootRef.current = null;
       walnut.map.dispose();
       walnut.bumpMap?.dispose();
       envTarget.dispose();
@@ -407,20 +444,31 @@ export function FoodViewer3D({ dish, className = '' }: FoodViewer3DProps) {
     <div className={`relative w-full h-full overflow-hidden rounded-2xl bg-[#0f1218] ${className}`}>
       <div ref={containerRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
 
-      {/* Top subtle hint */}
+      {/* Top subtle hint & utility buttons */}
       <div className="pointer-events-none absolute top-3 left-3 right-3 flex items-center justify-between gap-2">
         <span className="rounded-full bg-black/55 backdrop-blur-md border border-white/10 px-3 py-1 text-[11px] font-medium text-amber-200">
           Drag to spin · Tap food to wobble
         </span>
-        <button
-          type="button"
-          onClick={handleToggleFoley}
-          className="pointer-events-auto flex h-8 w-8 items-center justify-center rounded-full bg-black/55 backdrop-blur-md border border-white/10 text-slate-200 hover:text-amber-300 transition-colors cursor-pointer"
-          title={foleyEnabled ? 'Mute 3D Foley Audio' : 'Enable 3D Foley Audio'}
-          aria-label={foleyEnabled ? 'Mute 3D Foley Audio' : 'Enable 3D Foley Audio'}
-        >
-          {foleyEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
-        </button>
+        <div className="pointer-events-auto flex items-center gap-1.5 mr-9">
+          <button
+            type="button"
+            onClick={() => setArModalOpen(true)}
+            className="inline-flex items-center gap-1 rounded-full bg-black/60 backdrop-blur-md border border-sky-400/40 px-2.5 py-1 text-[10px] font-bold text-sky-300 hover:bg-sky-500 hover:text-slate-950 transition-colors cursor-pointer"
+            title="AR See on Your Table"
+          >
+            <Box className="h-3 w-3" />
+            AR
+          </button>
+          <button
+            type="button"
+            onClick={handleToggleFoley}
+            className="flex h-8 w-8 items-center justify-center rounded-full bg-black/55 backdrop-blur-md border border-white/10 text-slate-200 hover:text-amber-300 transition-colors cursor-pointer"
+            title={foleyEnabled ? 'Mute 3D Foley Audio' : 'Enable 3D Foley Audio'}
+            aria-label={foleyEnabled ? 'Mute 3D Foley Audio' : 'Enable 3D Foley Audio'}
+          >
+            {foleyEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+          </button>
+        </div>
       </div>
 
       {/* Exploded Layer Names Pill Strip */}
@@ -484,6 +532,45 @@ export function FoodViewer3D({ dish, className = '' }: FoodViewer3DProps) {
           <RefreshCw className="h-3.5 w-3.5" />
         </button>
       </div>
+
+      {/* AR "See on Your Table" Slot Overlay */}
+      {arModalOpen && (
+        <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm">
+          <div className="max-w-xs w-full rounded-2xl border border-sky-500/40 bg-[#141922] p-4 text-center space-y-2.5">
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setArModalOpen(false)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <Box className="mx-auto h-9 w-9 text-sky-400" />
+            <h4 className="text-sm font-bold text-white">AR Table Projection</h4>
+            {dish.modelUrl ? (
+              <>
+                <p className="text-xs text-slate-300">
+                  Custom 3D scan connected! Launch in your phone AR viewer:
+                </p>
+                <a
+                  href={`intent://arvr.google.com/scene-viewer/1.0?file=${encodeURIComponent(dish.modelUrl)}&mode=ar_preferred#Intent;scheme=https;package=com.google.android.googlequicksearchbox;end;`}
+                  className="block rounded-xl bg-sky-500 py-2 text-xs font-bold text-slate-950"
+                >
+                  Open in AR Camera ↗
+                </a>
+              </>
+            ) : (
+              <p className="text-xs text-slate-400 leading-relaxed">
+                This dish currently uses our procedural Three.js physics model. Paste a real{' '}
+                <code className="text-amber-300">.glb</code> photogrammetry URL inside{' '}
+                <strong className="text-white">Admin → Menu</strong> to activate native Android
+                Scene Viewer AR projection.
+              </p>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

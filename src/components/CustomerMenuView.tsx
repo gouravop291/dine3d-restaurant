@@ -16,15 +16,20 @@ import {
   Volume2,
   X,
   AlarmClock,
+  Hand,
+  MessageCircle,
+  Sparkles,
 } from 'lucide-react';
 import type {
   AppState,
   CartItem,
   CustomizationOption,
+  Language,
   MenuCategory,
   MenuItem,
   Order,
   PaymentMethod,
+  TableRequestType,
 } from '../types';
 import { FoodViewer3D } from './FoodViewer3D';
 import { syncService } from '../services/syncService';
@@ -43,10 +48,13 @@ import {
   stopReadyBuzzLoop,
   unlockAudio,
 } from '../utils/audio';
+import { getT } from '../utils/i18n';
+import { buildWhatsAppBillUrl } from '../utils/whatsapp';
 
 interface CustomerMenuViewProps {
   state: AppState;
   tableNumber: number;
+  lang: Language;
 }
 
 const CATEGORIES: ('All' | MenuCategory)[] = [
@@ -73,7 +81,8 @@ function statusLabel(status: Order['status']): string {
   }
 }
 
-export function CustomerMenuView({ state, tableNumber }: CustomerMenuViewProps) {
+export function CustomerMenuView({ state, tableNumber, lang }: CustomerMenuViewProps) {
+  const t = getT(lang);
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState<'All' | MenuCategory>('All');
   const [vegOnly, setVegOnly] = useState(false);
@@ -85,6 +94,7 @@ export function CustomerMenuView({ state, tableNumber }: CustomerMenuViewProps) 
 
   const [cart, setCart] = useState<CartItem[]>([]);
   const [cartOpen, setCartOpen] = useState(false);
+  const [waiterOpen, setWaiterOpen] = useState(false);
   const [preferredPayment, setPreferredPayment] = useState<PaymentMethod>('UPI');
   const [keepSoundActive, setKeepSoundActive] = useState(true);
   const [orderToast, setOrderToast] = useState<string | null>(null);
@@ -92,7 +102,6 @@ export function CustomerMenuView({ state, tableNumber }: CustomerMenuViewProps) 
   const [now, setNow] = useState(Date.now());
   const buzzingOrderIdRef = useRef<string | null>(null);
 
-  // Tick every 500ms for smooth snooze countdown & re-buzz trigger
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now()), 500);
     return () => window.clearInterval(id);
@@ -124,7 +133,6 @@ export function CustomerMenuView({ state, tableNumber }: CustomerMenuViewProps) 
     [state.bills, tableNumber]
   );
 
-  // Find ready order needing immediate buzz (status COMPLETED and not snoozed or snooze expired)
   const readyToBuzzOrder = useMemo(
     () =>
       tableOrders.find(
@@ -141,14 +149,13 @@ export function CustomerMenuView({ state, tableNumber }: CustomerMenuViewProps) 
     [tableOrders, now]
   );
 
-  // Trigger / stop ready buzz loop & notification
   useEffect(() => {
     if (readyToBuzzOrder) {
       if (buzzingOrderIdRef.current !== readyToBuzzOrder.id) {
         buzzingOrderIdRef.current = readyToBuzzOrder.id;
         startReadyBuzzLoop(keepSoundActive && state.settings.soundEnabled);
         showBrowserNotification(
-          `Order Ready! Table ${tableNumber}`,
+          `${t.orderReady} Table ${tableNumber}`,
           `Round #${readyToBuzzOrder.roundNumber} is ready to collect at the counter.`
         );
       }
@@ -159,7 +166,7 @@ export function CustomerMenuView({ state, tableNumber }: CustomerMenuViewProps) 
     return () => {
       stopReadyBuzzLoop();
     };
-  }, [readyToBuzzOrder, keepSoundActive, state.settings.soundEnabled, tableNumber]);
+  }, [readyToBuzzOrder, keepSoundActive, state.settings.soundEnabled, tableNumber, t.orderReady]);
 
   const filteredMenu = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -179,6 +186,22 @@ export function CustomerMenuView({ state, tableNumber }: CustomerMenuViewProps) 
   }, [state.menu, search, category, vegOnly]);
 
   const cartCount = useMemo(() => cart.reduce((acc, c) => acc + c.quantity, 0), [cart]);
+  const cartDishIds = useMemo(() => new Set(cart.map((c) => c.dishId)), [cart]);
+
+  // Smart upsell suggestions (drinks/sides/desserts not already in cart)
+  const upsellItems = useMemo(
+    () =>
+      state.menu
+        .filter(
+          (m) =>
+            m.inStock &&
+            !cartDishIds.has(m.id) &&
+            (m.category === 'Drinks' || m.category === 'Desserts' || m.preset === 'fries')
+        )
+        .slice(0, 3),
+    [state.menu, cartDishIds]
+  );
+
   const cartSnapshots = useMemo(
     () =>
       cart.map((c) => ({
@@ -214,6 +237,34 @@ export function CustomerMenuView({ state, tableNumber }: CustomerMenuViewProps) 
   const selectedUnitPrice = selectedDish
     ? selectedDish.price + selectedCustoms.reduce((acc, c) => acc + c.priceDelta, 0)
     : 0;
+
+  const quickAddDish = (dish: MenuItem) => {
+    const cartKey = `${dish.id}::::`;
+    setCart((prev) => {
+      const existing = prev.find((i) => i.cartKey === cartKey);
+      if (existing) {
+        return prev.map((i) =>
+          i.cartKey === cartKey ? { ...i, quantity: Math.min(30, i.quantity + 1) } : i
+        );
+      }
+      return [
+        ...prev,
+        {
+          cartKey,
+          dishId: dish.id,
+          name: dish.name,
+          unitPrice: dish.price,
+          quantity: 1,
+          selectedCustomizations: [],
+          note: '',
+          isVeg: dish.isVeg,
+          preset: dish.preset,
+        },
+      ];
+    });
+    setOrderToast(`Added ${dish.name}!`);
+    window.setTimeout(() => setOrderToast(null), 2000);
+  };
 
   const handleAddToCart = () => {
     if (!selectedDish || !selectedDish.inStock) return;
@@ -263,7 +314,6 @@ export function CustomerMenuView({ state, tableNumber }: CustomerMenuViewProps) 
 
   const handlePlaceOrder = () => {
     if (cart.length === 0) return;
-    // Unlock Web Audio on explicit user gesture so ready chimes play reliably
     unlockAudio();
     void requestNotificationPermission();
 
@@ -279,6 +329,13 @@ export function CustomerMenuView({ state, tableNumber }: CustomerMenuViewProps) 
       setOrderToast(`Round #${placed.roundNumber} sent to Cashier!`);
       window.setTimeout(() => setOrderToast(null), 3200);
     }
+  };
+
+  const handleWaiterRequest = (type: TableRequestType, label: string) => {
+    syncService.addTableRequest(tableNumber, type);
+    setWaiterOpen(false);
+    setOrderToast(`Request sent: ${label}`);
+    window.setTimeout(() => setOrderToast(null), 2600);
   };
 
   const handleSnooze = (orderId: string, seconds: number) => {
@@ -309,7 +366,16 @@ export function CustomerMenuView({ state, tableNumber }: CustomerMenuViewProps) 
             <h1 className="mt-1 text-xl font-bold text-white">{state.settings.name}</h1>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setWaiterOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/15 px-3 py-2 text-xs font-semibold text-sky-300 hover:bg-sky-500 hover:text-slate-950 transition-colors cursor-pointer"
+            >
+              <Hand className="h-3.5 w-3.5" />
+              {t.callWaiter}
+            </button>
+
             <button
               type="button"
               onClick={() => setVegOnly((v) => !v)}
@@ -322,7 +388,7 @@ export function CustomerMenuView({ state, tableNumber }: CustomerMenuViewProps) 
               <span className="h-2.5 w-2.5 rounded-sm border border-emerald-400 flex items-center justify-center">
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
               </span>
-              Veg Only
+              {t.vegOnly}
             </button>
 
             <button
@@ -350,7 +416,7 @@ export function CustomerMenuView({ state, tableNumber }: CustomerMenuViewProps) 
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search burgers, biryani, momos, shakes..."
+            placeholder={t.searchPlaceholder}
             className="w-full rounded-xl border border-slate-800 bg-[#0C0F14] pl-9 pr-4 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-amber-500/60 focus:outline-none"
           />
         </div>
@@ -410,9 +476,9 @@ export function CustomerMenuView({ state, tableNumber }: CustomerMenuViewProps) 
         </button>
       )}
 
-      {/* Paid Receipt Confirmation Banner */}
+      {/* Paid Receipt Confirmation Banner + WhatsApp Button */}
       {activeTableOrders.length === 0 && latestPaidBill && (
-        <div className="mt-4 rounded-2xl border border-emerald-500/40 bg-emerald-950/35 p-4 flex items-center justify-between gap-3">
+        <div className="mt-4 rounded-2xl border border-emerald-500/40 bg-emerald-950/35 p-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <CheckCircle2 className="h-6 w-6 text-emerald-400 shrink-0" />
             <div>
@@ -426,10 +492,19 @@ export function CustomerMenuView({ state, tableNumber }: CustomerMenuViewProps) 
               </p>
             </div>
           </div>
+          <a
+            href={buildWhatsAppBillUrl(latestPaidBill, state.settings)}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400"
+          >
+            <MessageCircle className="h-3.5 w-3.5" />
+            WhatsApp Bill
+          </a>
         </div>
       )}
 
-      {/* Menu Grid (60 FPS 2D preview cards -> opens heavy WebGL 3D inside modal) */}
+      {/* Menu Grid */}
       <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {filteredMenu.map((dish) => (
           <button
@@ -441,7 +516,6 @@ export function CustomerMenuView({ state, tableNumber }: CustomerMenuViewProps) 
               !dish.inStock ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
             }`}
           >
-            {/* Stylized 2D Art Header */}
             <div
               className="relative flex h-36 items-center justify-center overflow-hidden"
               style={{
@@ -510,7 +584,7 @@ export function CustomerMenuView({ state, tableNumber }: CustomerMenuViewProps) 
                     </span>
                   )}
                   <span className="rounded-lg bg-amber-500/15 border border-amber-500/35 px-2.5 py-1 text-xs font-semibold text-amber-300 group-hover:bg-amber-500 group-hover:text-slate-950 transition-colors">
-                    Inspect & Add
+                    {t.inspectAndAdd}
                   </span>
                 </div>
               </div>
@@ -519,9 +593,41 @@ export function CustomerMenuView({ state, tableNumber }: CustomerMenuViewProps) 
         ))}
       </div>
 
-      {filteredMenu.length === 0 && (
-        <div className="mt-10 rounded-2xl border border-slate-800 bg-[#141922] p-10 text-center">
-          <p className="text-sm text-slate-400">No dishes match your filter. Try clearing search.</p>
+      {/* Waiter Call Modal */}
+      {waiterOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+          <div className="w-full max-w-sm rounded-3xl border border-slate-800 bg-[#141922] p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-bold text-white">Table {tableNumber} Service</h2>
+              <button
+                type="button"
+                onClick={() => setWaiterOpen(false)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              {(
+                [
+                  { type: 'WATER', label: 'Drinking Water', emoji: '💧' },
+                  { type: 'CUTLERY', label: 'Tissue / Cutlery', emoji: '🍴' },
+                  { type: 'CLEAN_TABLE', label: 'Clean Table', emoji: '✨' },
+                  { type: 'BILL', label: 'Bring Final Bill', emoji: '🧾' },
+                ] as const
+              ).map((r) => (
+                <button
+                  key={r.type}
+                  type="button"
+                  onClick={() => handleWaiterRequest(r.type, r.label)}
+                  className="flex flex-col items-center gap-1.5 rounded-2xl border border-slate-700 bg-[#0C0F14] p-4 text-xs font-bold text-slate-200 hover:border-sky-400 hover:text-sky-200 cursor-pointer"
+                >
+                  <span className="text-2xl">{r.emoji}</span>
+                  <span>{r.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
       )}
 
@@ -545,7 +651,7 @@ export function CustomerMenuView({ state, tableNumber }: CustomerMenuViewProps) 
               onClick={() => handleAcknowledge(snoozedOrder.id)}
               className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-emerald-400 cursor-pointer"
             >
-              Picked Up
+              {t.pickedUp}
             </button>
           </div>
         </div>
@@ -576,20 +682,21 @@ export function CustomerMenuView({ state, tableNumber }: CustomerMenuViewProps) 
       {selectedDish && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-0 sm:p-4">
           <div className="flex max-h-[94vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl border border-slate-800 bg-[#141922] shadow-2xl">
-            {/* Interactive 3D Physics Stage */}
             <div className="relative h-[300px] sm:h-[360px] w-full shrink-0 bg-[#0f1218]">
-              <FoodViewer3D dish={selectedDish} />
+              <FoodViewer3D
+                dish={selectedDish}
+                activeCustomizationIds={selectedCustoms.map((c) => c.id)}
+              />
               <button
                 type="button"
                 onClick={() => setSelectedDish(null)}
-                className="absolute top-3 right-13 z-10 flex h-8 w-8 items-center justify-center rounded-full bg-black/65 border border-white/15 text-white hover:bg-rose-500 transition-colors cursor-pointer"
+                className="absolute top-3 right-3 z-10 flex h-8 w-8 items-center justify-center rounded-full bg-black/65 border border-white/15 text-white hover:bg-rose-500 transition-colors cursor-pointer"
                 aria-label="Close dish preview"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            {/* Details & Customizations */}
             <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
               <div className="flex items-start justify-between gap-3">
                 <div>
@@ -612,11 +719,10 @@ export function CustomerMenuView({ state, tableNumber }: CustomerMenuViewProps) 
                 {selectedDish.description}
               </p>
 
-              {/* Customizations */}
               {selectedDish.customizations.length > 0 && (
                 <div>
                   <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
-                    Customize your dish
+                    Customize (Live 3D Preview)
                   </h3>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {selectedDish.customizations.map((opt) => {
@@ -643,7 +749,6 @@ export function CustomerMenuView({ state, tableNumber }: CustomerMenuViewProps) 
                 </div>
               )}
 
-              {/* Kitchen Note */}
               <div>
                 <label className="text-xs font-semibold uppercase tracking-wider text-slate-400">
                   Kitchen Note (Optional)
@@ -659,7 +764,6 @@ export function CustomerMenuView({ state, tableNumber }: CustomerMenuViewProps) 
               </div>
             </div>
 
-            {/* Sticky Add to Cart Footer */}
             <div className="border-t border-slate-800 bg-[#0C0F14] p-4 safe-bottom flex items-center gap-3">
               <div className="flex items-center rounded-xl border border-slate-700 bg-[#141922]">
                 <button
@@ -685,7 +789,7 @@ export function CustomerMenuView({ state, tableNumber }: CustomerMenuViewProps) 
                 onClick={handleAddToCart}
                 className="flex-1 rounded-xl bg-amber-500 py-3 px-4 text-sm font-bold text-slate-950 hover:bg-amber-400 transition-colors tabular-nums cursor-pointer"
               >
-                Add to Cart · {formatINRShort(selectedUnitPrice * qty)}
+                {t.addToCart} · {formatINRShort(selectedUnitPrice * qty)}
               </button>
             </div>
           </div>
@@ -754,7 +858,34 @@ export function CustomerMenuView({ state, tableNumber }: CustomerMenuViewProps) 
                 </div>
               ))}
 
-              {/* Payment Method Chooser (Pay Later after eating) */}
+              {/* Smart Combo & Upsell Nudges */}
+              {upsellItems.length > 0 && (
+                <div>
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-300 flex items-center gap-1.5 mb-2">
+                    <Sparkles className="h-3.5 w-3.5" />
+                    {t.pairUpsells}
+                  </h3>
+                  <div className="flex gap-2 overflow-x-auto pb-1">
+                    {upsellItems.map((u) => (
+                      <button
+                        key={u.id}
+                        type="button"
+                        onClick={() => quickAddDish(u)}
+                        className="shrink-0 flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-left hover:bg-amber-500/20 cursor-pointer"
+                      >
+                        <span className="text-xl">{u.emoji}</span>
+                        <div>
+                          <p className="text-[11px] font-bold text-white leading-tight">{u.name.split(' ').slice(0, 2).join(' ')}</p>
+                          <p className="text-[10px] font-semibold text-amber-300 tabular-nums">
+                            + Add ₹{u.price}
+                          </p>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div>
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
                   How will you pay after eating?
@@ -789,7 +920,6 @@ export function CustomerMenuView({ state, tableNumber }: CustomerMenuViewProps) 
                 </div>
               </div>
 
-              {/* Totals */}
               <div className="rounded-xl border border-slate-800 bg-[#0C0F14] p-3.5 space-y-1.5 text-xs">
                 <div className="flex justify-between text-slate-400">
                   <span>Subtotal</span>
@@ -828,7 +958,7 @@ export function CustomerMenuView({ state, tableNumber }: CustomerMenuViewProps) 
                 onClick={handlePlaceOrder}
                 className="w-full rounded-xl bg-amber-500 py-3.5 text-sm font-bold text-slate-950 hover:bg-amber-400 transition-colors cursor-pointer"
               >
-                Place Order · Send to Cashier ({preferredPayment})
+                {t.placeOrder} · Send to Cashier ({preferredPayment})
               </button>
             </div>
           </div>
@@ -923,10 +1053,10 @@ export function CustomerMenuView({ state, tableNumber }: CustomerMenuViewProps) 
               <Bell className="h-9 w-9 animate-bounce" />
             </div>
             <span className="rounded-full bg-emerald-500/20 border border-emerald-400/50 px-3 py-1 text-xs font-bold text-emerald-300">
-              ORDER READY · TABLE {tableNumber}
+              {t.orderReady} · TABLE {tableNumber}
             </span>
             <h2 className="mt-3 text-2xl font-extrabold text-white">
-              Collect at Counter!
+              {t.collectAtCounter}!
             </h2>
             <p className="mt-1 text-sm text-emerald-200/85">
               Round #{readyToBuzzOrder.roundNumber} is hot and ready for pickup.
@@ -948,7 +1078,7 @@ export function CustomerMenuView({ state, tableNumber }: CustomerMenuViewProps) 
                 onClick={() => handleAcknowledge(readyToBuzzOrder.id)}
                 className="w-full rounded-xl bg-emerald-500 py-3.5 text-sm font-extrabold text-slate-950 hover:bg-emerald-400 transition-colors cursor-pointer"
               >
-                Got It / Picked Up
+                {t.pickedUp}
               </button>
               <div className="grid grid-cols-2 gap-2">
                 <button
@@ -958,14 +1088,14 @@ export function CustomerMenuView({ state, tableNumber }: CustomerMenuViewProps) 
                   }
                   className="rounded-xl border border-amber-400/60 bg-amber-500/15 py-2.5 text-xs font-bold text-amber-200 hover:bg-amber-500/25 cursor-pointer"
                 >
-                  Snooze {Math.round((state.settings.defaultSnoozeSeconds || 120) / 60)} Min
+                  {t.snooze} {Math.round((state.settings.defaultSnoozeSeconds || 120) / 60)} Min
                 </button>
                 <button
                   type="button"
                   onClick={() => handleSnooze(readyToBuzzOrder.id, 10)}
                   className="rounded-xl border border-slate-600 bg-slate-800/80 py-2.5 text-xs font-semibold text-slate-200 hover:bg-slate-700 cursor-pointer"
                 >
-                  Snooze 10s (Demo)
+                  {t.snooze} 10s (Demo)
                 </button>
               </div>
             </div>

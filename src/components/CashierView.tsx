@@ -8,15 +8,18 @@ import {
   Copy,
   CreditCard,
   ExternalLink,
+  Hand,
+  MessageCircle,
   Printer,
   Receipt,
   RefreshCw,
   Smartphone,
   TrendingUp,
+  Users,
   X,
   XCircle,
 } from 'lucide-react';
-import type { AppState, PaymentMethod, TableBill } from '../types';
+import type { AppState, Language, Order, PaymentMethod, TableBill, TableRequestType } from '../types';
 import { syncService } from '../services/syncService';
 import { cardTerminalAdapter } from '../services/cardTerminalAdapter';
 import {
@@ -29,21 +32,35 @@ import {
   safeCopyText,
 } from '../utils/format';
 import { playCashierNewOrderChime, unlockAudio } from '../utils/audio';
+import { getT } from '../utils/i18n';
+import { buildWhatsAppBillUrl } from '../utils/whatsapp';
 
 interface CashierViewProps {
   state: AppState;
   onNavigate: (path: string) => void;
+  lang: Language;
 }
 
-export function CashierView({ state, onNavigate }: CashierViewProps) {
+const REQ_LABELS: Record<TableRequestType, string> = {
+  WATER: 'Water',
+  CUTLERY: 'Cutlery / Tissue',
+  CLEAN_TABLE: 'Clean Table',
+  BILL: 'Bring Bill',
+};
+
+export function CashierView({ state, onNavigate, lang }: CashierViewProps) {
+  const t = getT(lang);
   const [activeTab, setActiveTab] = useState<'board' | 'sales'>('board');
   const [mobileCol, setMobileCol] = useState<'NEW' | 'IN_PROCESS' | 'COMPLETED' | 'BILLS'>('NEW');
   const [now, setNow] = useState(Date.now());
   const [selectedBillId, setSelectedBillId] = useState<string | null>(null);
+  const [kotOrder, setKotOrder] = useState<Order | null>(null);
   const [activePayMethod, setActivePayMethod] = useState<PaymentMethod>('UPI');
+  const [splitCount, setSplitCount] = useState(1);
   const [cashInput, setCashInput] = useState('');
   const [copiedUpi, setCopiedUpi] = useState(false);
   const prevNewCountRef = useRef(0);
+  const prevReqCountRef = useRef(0);
 
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now()), 1000);
@@ -79,14 +96,27 @@ export function CashierView({ state, onNavigate }: CashierViewProps) {
         .sort((a, b) => (b.paidAt ?? 0) - (a.paidAt ?? 0)),
     [state.bills]
   );
+  const openTableRequests = useMemo(
+    () =>
+      state.tableRequests
+        .filter((r) => r.status === 'OPEN')
+        .sort((a, b) => b.createdAt - a.createdAt),
+    [state.tableRequests]
+  );
 
-  // Chime on newly arriving order
   useEffect(() => {
     if (newOrders.length > prevNewCountRef.current && state.settings.soundEnabled) {
       playCashierNewOrderChime();
     }
     prevNewCountRef.current = newOrders.length;
   }, [newOrders.length, state.settings.soundEnabled]);
+
+  useEffect(() => {
+    if (openTableRequests.length > prevReqCountRef.current && state.settings.soundEnabled) {
+      playCashierNewOrderChime();
+    }
+    prevReqCountRef.current = openTableRequests.length;
+  }, [openTableRequests.length, state.settings.soundEnabled]);
 
   const selectedBill = useMemo(
     () => state.bills.find((b) => b.id === selectedBillId) ?? null,
@@ -98,6 +128,7 @@ export function CashierView({ state, onNavigate }: CashierViewProps) {
     const chosen = method ?? bill.paymentMethod;
     setSelectedBillId(bill.id);
     setActivePayMethod(chosen);
+    setSplitCount(1);
     setCashInput(String(bill.grandTotal));
     setCopiedUpi(false);
     if (chosen === 'CARD' && bill.status === 'OPEN') {
@@ -143,12 +174,16 @@ export function CashierView({ state, onNavigate }: CashierViewProps) {
     }
   };
 
+  const perPersonAmount = selectedBill
+    ? Number((selectedBill.grandTotal / Math.max(1, splitCount)).toFixed(2))
+    : 0;
+
   const upiUri = selectedBill
     ? buildUpiUri({
         settings: state.settings,
         tableNumber: selectedBill.tableNumber,
         billId: selectedBill.id,
-        amount: selectedBill.grandTotal,
+        amount: splitCount > 1 ? perPersonAmount : selectedBill.grandTotal,
       })
     : '';
 
@@ -157,7 +192,6 @@ export function CashierView({ state, onNavigate }: CashierViewProps) {
       ? state.terminalRequest
       : null;
 
-  // Daily sales stats
   const salesStats = useMemo(() => {
     const totals = { revenue: 0, upi: 0, cash: 0, card: 0, count: paidBills.length };
     for (const b of paidBills) {
@@ -171,6 +205,27 @@ export function CashierView({ state, onNavigate }: CashierViewProps) {
 
   return (
     <div className="mx-auto max-w-[1440px] px-3 sm:px-5 py-4 pb-16">
+      {/* Live Waiter Call Alerts Bar */}
+      {openTableRequests.length > 0 && (
+        <div className="no-print mb-3 rounded-2xl border border-sky-500/45 bg-sky-950/50 p-3 flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-sky-300 mr-1">
+            <Hand className="h-4 w-4 animate-bounce" />
+            {t.tableRequests}:
+          </span>
+          {openTableRequests.map((req) => (
+            <button
+              key={req.id}
+              type="button"
+              onClick={() => syncService.resolveTableRequest(req.id)}
+              className="inline-flex items-center gap-1.5 rounded-full bg-sky-500 px-3 py-1 text-xs font-bold text-slate-950 hover:bg-sky-400 cursor-pointer"
+              title="Tap to mark done"
+            >
+              Table {req.tableNumber}: {REQ_LABELS[req.type]} · Done ✓
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* Cashier Top Bar */}
       <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-[#141922] p-4">
         <div>
@@ -183,7 +238,7 @@ export function CashierView({ state, onNavigate }: CashierViewProps) {
             )}
           </h1>
           <p className="text-xs text-slate-400">
-            One-tap order status, live buzz triggers & smart UPI/Cash/Card settlement
+            One-tap order status, KOT tickets, buzz triggers, split bills & WhatsApp receipts
           </p>
         </div>
 
@@ -197,7 +252,7 @@ export function CashierView({ state, onNavigate }: CashierViewProps) {
                 : 'border border-slate-700 bg-slate-900 text-slate-300'
             }`}
           >
-            Live Orders
+            {t.liveOrders}
           </button>
           <button
             type="button"
@@ -209,14 +264,13 @@ export function CashierView({ state, onNavigate }: CashierViewProps) {
             }`}
           >
             <TrendingUp className="h-3.5 w-3.5" />
-            Daily Sales
+            {t.dailySales}
           </button>
         </div>
       </div>
 
       {activeTab === 'board' ? (
         <>
-          {/* Mobile column tabs */}
           <div className="no-print mt-3 grid grid-cols-4 gap-1.5 lg:hidden">
             {(
               [
@@ -241,15 +295,12 @@ export function CashierView({ state, onNavigate }: CashierViewProps) {
             ))}
           </div>
 
-          {/* 4-Column Tablet/Desktop Kanban Board */}
           <div className="no-print mt-4 grid grid-cols-1 gap-4 lg:grid-cols-4">
             {/* Column 1: New Orders */}
             <div className={`${mobileCol === 'NEW' ? 'block' : 'hidden'} lg:block space-y-3`}>
-              <div className="flex items-center justify-between px-1">
-                <h2 className="text-xs font-bold uppercase tracking-wider text-rose-400">
-                  1. New Orders ({newOrders.length})
-                </h2>
-              </div>
+              <h2 className="px-1 text-xs font-bold uppercase tracking-wider text-rose-400">
+                1. New Orders ({newOrders.length})
+              </h2>
               {newOrders.length === 0 && (
                 <div className="rounded-2xl border border-dashed border-slate-800 p-6 text-center text-xs text-slate-500">
                   No new orders waiting
@@ -264,9 +315,14 @@ export function CashierView({ state, onNavigate }: CashierViewProps) {
                     <span className="rounded-lg bg-rose-500/20 px-2.5 py-1 text-xs font-bold text-rose-300 tabular-nums">
                       Table {order.tableNumber} · R{order.roundNumber}
                     </span>
-                    <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[10px] font-bold text-amber-300">
-                      {order.preferredPayment}
-                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setKotOrder(order)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] font-bold text-slate-200 hover:border-amber-500 cursor-pointer"
+                    >
+                      <Printer className="h-3 w-3" />
+                      KOT
+                    </button>
                   </div>
                   <ul className="space-y-1.5 text-xs text-slate-200">
                     {order.items.map((item, idx) => (
@@ -295,7 +351,7 @@ export function CashierView({ state, onNavigate }: CashierViewProps) {
                     onClick={() => syncService.updateOrderStatus(order.id, 'IN_PROCESS')}
                     className="w-full rounded-xl bg-amber-500 py-2.5 text-xs font-bold text-slate-950 hover:bg-amber-400 cursor-pointer"
                   >
-                    Start (In Process)
+                    {t.startPrep}
                   </button>
                 </div>
               ))}
@@ -303,11 +359,9 @@ export function CashierView({ state, onNavigate }: CashierViewProps) {
 
             {/* Column 2: In Process */}
             <div className={`${mobileCol === 'IN_PROCESS' ? 'block' : 'hidden'} lg:block space-y-3`}>
-              <div className="flex items-center justify-between px-1">
-                <h2 className="text-xs font-bold uppercase tracking-wider text-amber-400">
-                  2. In Process ({inProcessOrders.length})
-                </h2>
-              </div>
+              <h2 className="px-1 text-xs font-bold uppercase tracking-wider text-amber-400">
+                2. In Process ({inProcessOrders.length})
+              </h2>
               {inProcessOrders.length === 0 && (
                 <div className="rounded-2xl border border-dashed border-slate-800 p-6 text-center text-xs text-slate-500">
                   Kitchen idle
@@ -322,10 +376,20 @@ export function CashierView({ state, onNavigate }: CashierViewProps) {
                     <span className="rounded-lg bg-amber-500/20 px-2.5 py-1 text-xs font-bold text-amber-300 tabular-nums">
                       Table {order.tableNumber} · R{order.roundNumber}
                     </span>
-                    <span className="inline-flex items-center gap-1 rounded-full bg-slate-900 px-2 py-0.5 text-[11px] font-bold text-amber-200 tabular-nums">
-                      <Clock className="h-3 w-3" />
-                      {formatElapsed(order.startedAt ?? order.createdAt, now)}
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setKotOrder(order)}
+                        className="rounded-lg border border-slate-700 bg-slate-900 p-1 text-slate-300 hover:text-amber-300 cursor-pointer"
+                        title="Print KOT"
+                      >
+                        <Printer className="h-3 w-3" />
+                      </button>
+                      <span className="inline-flex items-center gap-1 rounded-full bg-slate-900 px-2 py-0.5 text-[11px] font-bold text-amber-200 tabular-nums">
+                        <Clock className="h-3 w-3" />
+                        {formatElapsed(order.startedAt ?? order.createdAt, now)}
+                      </span>
+                    </div>
                   </div>
                   <ul className="space-y-1 text-xs text-slate-200">
                     {order.items.map((item, idx) => (
@@ -340,7 +404,7 @@ export function CashierView({ state, onNavigate }: CashierViewProps) {
                     className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-500 py-2.5 text-xs font-bold text-slate-950 hover:bg-emerald-400 cursor-pointer"
                   >
                     <Bell className="h-3.5 w-3.5" />
-                    Mark Completed (Buzz Customer)
+                    {t.markCompleted}
                   </button>
                 </div>
               ))}
@@ -348,11 +412,9 @@ export function CashierView({ state, onNavigate }: CashierViewProps) {
 
             {/* Column 3: Completed / Ready */}
             <div className={`${mobileCol === 'COMPLETED' ? 'block' : 'hidden'} lg:block space-y-3`}>
-              <div className="flex items-center justify-between px-1">
-                <h2 className="text-xs font-bold uppercase tracking-wider text-emerald-400">
-                  3. Completed / Ready ({completedOrders.length})
-                </h2>
-              </div>
+              <h2 className="px-1 text-xs font-bold uppercase tracking-wider text-emerald-400">
+                3. Completed / Ready ({completedOrders.length})
+              </h2>
               {completedOrders.length === 0 && (
                 <div className="rounded-2xl border border-dashed border-slate-800 p-6 text-center text-xs text-slate-500">
                   No orders awaiting pickup
@@ -396,13 +458,11 @@ export function CashierView({ state, onNavigate }: CashierViewProps) {
               })}
             </div>
 
-            {/* Column 4: Open Table Bills (After Eating) */}
+            {/* Column 4: Open Table Bills */}
             <div className={`${mobileCol === 'BILLS' ? 'block' : 'hidden'} lg:block space-y-3`}>
-              <div className="flex items-center justify-between px-1">
-                <h2 className="text-xs font-bold uppercase tracking-wider text-sky-400">
-                  4. Open Table Bills ({openBills.length})
-                </h2>
-              </div>
+              <h2 className="px-1 text-xs font-bold uppercase tracking-wider text-sky-400">
+                4. Open Table Bills ({openBills.length})
+              </h2>
               {openBills.length === 0 && (
                 <div className="rounded-2xl border border-dashed border-slate-800 p-6 text-center text-xs text-slate-500">
                   No open table bills
@@ -450,7 +510,7 @@ export function CashierView({ state, onNavigate }: CashierViewProps) {
                     onClick={() => openPayModal(bill)}
                     className="w-full rounded-xl bg-sky-500 py-2.5 text-xs font-extrabold text-slate-950 hover:bg-sky-400 cursor-pointer"
                   >
-                    Pay Now ({bill.paymentMethod})
+                    {t.payNow} ({bill.paymentMethod})
                   </button>
                 </div>
               ))}
@@ -458,7 +518,6 @@ export function CashierView({ state, onNavigate }: CashierViewProps) {
           </div>
         </>
       ) : (
-        /* Daily Sales Summary */
         <div className="no-print mt-4 space-y-5">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="rounded-2xl border border-slate-800 bg-[#141922] p-4">
@@ -547,11 +606,58 @@ export function CashierView({ state, onNavigate }: CashierViewProps) {
         </div>
       )}
 
-      {/* Smart Pay Now Modal (UPI QR / Thermal Cash Bill / Card Terminal Auto-Push) */}
+      {/* KOT (Kitchen Order Ticket) Thermal Modal — No Prices */}
+      {kotOrder && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+          <div className="w-full max-w-xs rounded-3xl border border-slate-700 bg-[#141922] p-4 space-y-3">
+            <div className="no-print flex items-center justify-between">
+              <strong className="text-sm text-white">Kitchen Order Ticket</strong>
+              <button
+                type="button"
+                onClick={() => setKotOrder(null)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="thermal-receipt rounded-xl bg-white p-4 text-slate-950 font-mono text-xs space-y-2">
+              <div className="text-center border-b border-dashed border-slate-500 pb-2">
+                <p className="font-black text-sm">*** KOT ***</p>
+                <p className="font-bold">TABLE {kotOrder.tableNumber} · ROUND {kotOrder.roundNumber}</p>
+                <p className="text-[10px]">{formatDateTime(kotOrder.createdAt)}</p>
+              </div>
+              <div className="space-y-1.5 py-1">
+                {kotOrder.items.map((item, idx) => (
+                  <div key={idx}>
+                    <p className="font-bold">
+                      {item.quantity} × {item.name}
+                    </p>
+                    {item.selectedCustomizations.length > 0 && (
+                      <p className="text-[10px] pl-3">
+                        + {item.selectedCustomizations.map((c) => c.label).join(', ')}
+                      </p>
+                    )}
+                    {item.note && <p className="text-[10px] pl-3 italic">NOTE: {item.note}</p>}
+                  </div>
+                ))}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handlePrint}
+              className="no-print w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-500 py-2.5 text-xs font-extrabold text-slate-950 cursor-pointer"
+            >
+              <Printer className="h-4 w-4" />
+              Print KOT
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Smart Pay Now Modal (UPI QR + Split Bill + Cash Thermal + Card Auto-Push + WhatsApp) */}
       {selectedBill && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-5">
           <div className="flex max-h-[94vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-slate-800 bg-[#141922] shadow-2xl">
-            {/* Modal Header */}
             <div className="no-print flex items-center justify-between border-b border-slate-800 px-5 py-4">
               <div>
                 <h2 className="text-lg font-bold text-white">
@@ -571,7 +677,6 @@ export function CashierView({ state, onNavigate }: CashierViewProps) {
               </button>
             </div>
 
-            {/* Method Switcher */}
             {selectedBill.status === 'OPEN' && (
               <div className="no-print grid grid-cols-3 gap-2 border-b border-slate-800 bg-[#0C0F14] p-3">
                 {(
@@ -602,7 +707,7 @@ export function CashierView({ state, onNavigate }: CashierViewProps) {
             )}
 
             <div className="flex-1 overflow-y-auto p-5 grid grid-cols-1 md:grid-cols-2 gap-5">
-              {/* Thermal 80mm Receipt Preview (Always Printable!) */}
+              {/* Thermal 80mm Receipt */}
               <div className="thermal-receipt rounded-2xl border border-slate-700 bg-white p-4 text-slate-950 font-mono text-[11px] space-y-2.5">
                 <div className="text-center border-b border-dashed border-slate-400 pb-2">
                   <p className="text-sm font-extrabold uppercase">{state.settings.name}</p>
@@ -625,9 +730,7 @@ export function CashierView({ state, onNavigate }: CashierViewProps) {
                       <span className="truncate">
                         {item.quantity}x {item.name}
                       </span>
-                      <span className="tabular-nums shrink-0">
-                        {item.lineTotal.toFixed(2)}
-                      </span>
+                      <span className="tabular-nums shrink-0">{item.lineTotal.toFixed(2)}</span>
                     </div>
                   ))}
                 </div>
@@ -660,7 +763,6 @@ export function CashierView({ state, onNavigate }: CashierViewProps) {
                     <>
                       <p className="font-bold">PAID VIA {selectedBill.paymentMethod}</p>
                       {selectedBill.rrn && <p>RRN: {selectedBill.rrn}</p>}
-                      {selectedBill.authCode && <p>Auth: {selectedBill.authCode}</p>}
                     </>
                   ) : (
                     <p className="font-semibold">Payment Pending — Pay After Dining</p>
@@ -669,37 +771,74 @@ export function CashierView({ state, onNavigate }: CashierViewProps) {
                 </div>
               </div>
 
-              {/* Right Column: Live Payment Action Panel */}
+              {/* Right Column: Payment Action Panel + WhatsApp + Split Bill */}
               <div className="no-print flex flex-col justify-between space-y-4">
                 {selectedBill.status === 'PAID' ? (
-                  <div className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-emerald-500/40 bg-emerald-950/35 p-6 text-center">
-                    <CheckCircle2 className="h-12 w-12 text-emerald-400 mb-3" />
+                  <div className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-emerald-500/40 bg-emerald-950/35 p-6 text-center space-y-3">
+                    <CheckCircle2 className="h-12 w-12 text-emerald-400" />
                     <h3 className="text-lg font-bold text-white">Payment Complete!</h3>
-                    <p className="mt-1 text-xs text-emerald-200">
+                    <p className="text-xs text-emerald-200">
                       Settled via {selectedBill.paymentMethod} ·{' '}
                       {formatINR(selectedBill.grandTotal)}
                     </p>
                     {selectedBill.rrn && (
-                      <p className="mt-2 rounded-lg bg-black/40 px-3 py-1 text-[11px] font-mono text-slate-300">
+                      <p className="rounded-lg bg-black/40 px-3 py-1 text-[11px] font-mono text-slate-300">
                         RRN #{selectedBill.rrn}
                       </p>
                     )}
-                    <button
-                      type="button"
-                      onClick={handlePrint}
-                      className="mt-5 inline-flex items-center gap-2 rounded-xl bg-white px-5 py-2.5 text-xs font-bold text-slate-950 hover:bg-slate-200 cursor-pointer"
-                    >
-                      <Printer className="h-4 w-4" />
-                      Print Receipt
-                    </button>
+                    <div className="flex flex-wrap gap-2 justify-center pt-1">
+                      <button
+                        type="button"
+                        onClick={handlePrint}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-white px-4 py-2 text-xs font-bold text-slate-950 cursor-pointer"
+                      >
+                        <Printer className="h-4 w-4" />
+                        Print
+                      </button>
+                      <a
+                        href={buildWhatsAppBillUrl(selectedBill, state.settings)}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950"
+                      >
+                        <MessageCircle className="h-4 w-4" />
+                        WhatsApp
+                      </a>
+                    </div>
                   </div>
                 ) : activePayMethod === 'UPI' ? (
                   <div className="space-y-3 text-center">
-                    <div className="mx-auto inline-block rounded-2xl bg-white p-3.5 shadow-lg">
-                      <QRCodeSVG value={upiUri} size={172} level="M" />
+                    {/* Split Bill Control */}
+                    <div className="flex items-center justify-between rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2 text-xs">
+                      <span className="inline-flex items-center gap-1.5 text-slate-300 font-semibold">
+                        <Users className="h-3.5 w-3.5 text-amber-400" />
+                        Split Bill
+                      </span>
+                      <div className="flex items-center gap-1">
+                        {[1, 2, 3, 4, 6].map((n) => (
+                          <button
+                            key={n}
+                            type="button"
+                            onClick={() => setSplitCount(n)}
+                            className={`rounded-md px-2 py-0.5 text-[11px] font-bold cursor-pointer ${
+                              splitCount === n
+                                ? 'bg-amber-500 text-slate-950'
+                                : 'bg-slate-800 text-slate-300'
+                            }`}
+                          >
+                            {n === 1 ? 'Full' : `${n}×`}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="mx-auto inline-block rounded-2xl bg-white p-3 shadow-lg">
+                      <QRCodeSVG value={upiUri} size={156} level="M" />
                     </div>
                     <p className="text-xs font-bold text-amber-300 tabular-nums">
-                      Scan to pay exact {formatINR(selectedBill.grandTotal)}
+                      {splitCount > 1
+                        ? `Each of ${splitCount} guests pays ${formatINR(perPersonAmount)}`
+                        : `Scan to pay exact ${formatINR(selectedBill.grandTotal)}`}
                     </p>
                     <div className="flex gap-2">
                       <button
@@ -711,24 +850,28 @@ export function CashierView({ state, onNavigate }: CashierViewProps) {
                             window.setTimeout(() => setCopiedUpi(false), 1800);
                           }
                         }}
-                        className="flex-1 inline-flex items-center justify-center gap-1 rounded-xl border border-slate-700 bg-slate-900 py-2 text-xs font-semibold text-slate-200 hover:border-amber-500 cursor-pointer"
+                        className="flex-1 inline-flex items-center justify-center gap-1 rounded-xl border border-slate-700 bg-slate-900 py-2 text-xs font-semibold text-slate-200 cursor-pointer"
                       >
                         <Copy className="h-3.5 w-3.5" />
-                        {copiedUpi ? 'Copied!' : 'Copy UPI Link'}
+                        {copiedUpi ? 'Copied!' : 'Copy UPI'}
                       </button>
                       <a
+                        href={buildWhatsAppBillUrl(selectedBill, state.settings)}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="flex-1 inline-flex items-center justify-center gap-1 rounded-xl border border-emerald-500/40 bg-emerald-500/15 py-2 text-xs font-semibold text-emerald-300"
+                      >
+                        <MessageCircle className="h-3.5 w-3.5" />
+                        WhatsApp
+                      </a>
+                      <a
                         href={upiUri}
-                        className="flex-1 inline-flex items-center justify-center gap-1 rounded-xl border border-slate-700 bg-slate-900 py-2 text-xs font-semibold text-amber-300 hover:border-amber-500"
+                        className="flex-1 inline-flex items-center justify-center gap-1 rounded-xl border border-slate-700 bg-slate-900 py-2 text-xs font-semibold text-amber-300"
                       >
                         <ExternalLink className="h-3.5 w-3.5" />
-                        Open UPI App
+                        App
                       </a>
                     </div>
-                    <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-200/90 leading-relaxed text-left">
-                      Dynamic UPI QR — Confirm receipt on merchant bank app/Soundbox before marking
-                      Paid. Auto-verification requires a Payment Gateway webhook (e.g., Razorpay /
-                      PhonePe PG).
-                    </p>
                     <div className="grid grid-cols-2 gap-2 pt-1">
                       <button
                         type="button"
@@ -771,7 +914,7 @@ export function CashierView({ state, onNavigate }: CashierViewProps) {
                             key={i}
                             type="button"
                             onClick={() => setCashInput(String(amt))}
-                            className="rounded-lg border border-slate-700 bg-slate-900 py-1.5 text-[11px] font-bold text-slate-200 hover:border-amber-500 tabular-nums cursor-pointer"
+                            className="rounded-lg border border-slate-700 bg-slate-900 py-1.5 text-[11px] font-bold text-slate-200 tabular-nums cursor-pointer"
                           >
                             ₹{amt}
                           </button>
@@ -793,7 +936,7 @@ export function CashierView({ state, onNavigate }: CashierViewProps) {
                         className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 py-3 text-xs font-bold text-white cursor-pointer"
                       >
                         <Printer className="h-4 w-4" />
-                        Print / Save PDF
+                        Print / PDF
                       </button>
                       <button
                         type="button"
@@ -805,7 +948,6 @@ export function CashierView({ state, onNavigate }: CashierViewProps) {
                     </div>
                   </div>
                 ) : (
-                  /* Card Terminal Auto-Connect Flow */
                   <div className="space-y-4 rounded-2xl border border-sky-500/35 bg-[#0C0F14] p-4">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-bold uppercase tracking-wider text-sky-400">
@@ -867,11 +1009,6 @@ export function CashierView({ state, onNavigate }: CashierViewProps) {
                         </>
                       )}
                     </div>
-
-                    <p className="text-[10px] text-slate-500 leading-relaxed">
-                      Adapter: <span className="text-slate-300">{cardTerminalAdapter.name}</span>.
-                      Swap with Pine Labs Cloud / Razorpay POS / Paytm EDC via serverless backend.
-                    </p>
                   </div>
                 )}
               </div>

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { CreditCard, Home, QrCode, Tablet, UtensilsCrossed } from 'lucide-react';
-import type { AppState } from './types';
+import { CreditCard, Globe, Home, QrCode, Tablet, UtensilsCrossed } from 'lucide-react';
+import type { AppState, Language } from './types';
 import { syncService } from './services/syncService';
 import { LandingView } from './components/LandingView';
 import { CustomerMenuView } from './components/CustomerMenuView';
@@ -16,9 +16,17 @@ function parseLocation() {
   return { path, tableNumber };
 }
 
+const LANG_ORDER: Language[] = ['en', 'hinglish', 'hi'];
+const LANG_LABEL: Record<Language, string> = {
+  en: 'EN',
+  hinglish: 'HING',
+  hi: 'हि',
+};
+
 export function App() {
   const [state, setState] = useState<AppState>(() => syncService.getState());
   const [route, setRoute] = useState(() => parseLocation());
+  const [lang, setLang] = useState<Language>('en');
   const syncMode = syncService.getMode();
 
   useEffect(() => {
@@ -41,20 +49,25 @@ export function App() {
     }
   };
 
+  const cycleLang = () => {
+    const idx = LANG_ORDER.indexOf(lang);
+    setLang(LANG_ORDER[(idx + 1) % LANG_ORDER.length]);
+  };
+
   const activeOrdersCount = state.orders.filter(
     (o) => o.status === 'NEW' || o.status === 'IN_PROCESS'
   ).length;
   const openBillsCount = state.bills.filter((b) => b.status === 'OPEN').length;
+  const openRequestsCount = state.tableRequests.filter((r) => r.status === 'OPEN').length;
 
   const isActive = (prefix: string) =>
     prefix === '/' ? route.path === '/' : route.path.startsWith(prefix);
 
   return (
     <div className="min-h-screen bg-[#0C0F14] text-slate-100">
-      {/* Persistent Top Header with Live Sync Pill & Demo Switcher */}
       <header className="no-print sticky top-0 z-30 border-b border-slate-800/90 bg-[#0C0F14]/90 backdrop-blur-md">
         <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-2 px-3 sm:px-5 py-2.5">
-          <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => navigate('/')}
@@ -69,7 +82,7 @@ export function App() {
             </button>
 
             <span
-              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10px] font-bold tracking-wide shrink-0 ${
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-bold tracking-wide shrink-0 ${
                 syncMode === 'LIVE'
                   ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
                   : 'border-amber-500/40 bg-amber-500/15 text-amber-300'
@@ -77,21 +90,35 @@ export function App() {
             >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
-                  syncMode === 'LIVE' ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400 animate-pulse'
+                  syncMode === 'LIVE'
+                    ? 'bg-emerald-400 animate-pulse'
+                    : 'bg-amber-400 animate-pulse'
                 }`}
               />
-              {syncMode === 'LIVE' ? 'LIVE SYNC' : 'DEMO SYNC'}
+              {syncMode === 'LIVE' ? 'LIVE' : 'DEMO'}
             </span>
+
+            <button
+              type="button"
+              onClick={cycleLang}
+              className="inline-flex items-center gap-1 rounded-full border border-slate-700 bg-slate-900 px-2.5 py-0.5 text-[10px] font-bold text-slate-200 hover:border-amber-500 cursor-pointer"
+              title="Switch Language (English / Hinglish / Hindi)"
+            >
+              <Globe className="h-3 w-3 text-amber-400" />
+              {LANG_LABEL[lang]}
+            </button>
           </div>
 
-          {/* Quick Role Switcher */}
           <nav className="flex items-center gap-1 overflow-x-auto">
             {[
               { path: '/', label: 'Home', icon: Home },
               { path: '/menu?table=4', label: 'Table 4', icon: UtensilsCrossed },
               {
                 path: '/cashier',
-                label: activeOrdersCount > 0 ? `Cashier (${activeOrdersCount})` : 'Cashier',
+                label:
+                  activeOrdersCount + openRequestsCount > 0
+                    ? `Cashier (${activeOrdersCount + openRequestsCount})`
+                    : 'Cashier',
                 icon: Tablet,
               },
               { path: '/terminal', label: 'Terminal', icon: CreditCard },
@@ -120,12 +147,11 @@ export function App() {
         </div>
       </header>
 
-      {/* Main Route View */}
       <main>
         {route.path.startsWith('/menu') ? (
-          <CustomerMenuView state={state} tableNumber={route.tableNumber} />
+          <CustomerMenuView state={state} tableNumber={route.tableNumber} lang={lang} />
         ) : route.path.startsWith('/cashier') ? (
-          <CashierView state={state} onNavigate={navigate} />
+          <CashierView state={state} onNavigate={navigate} lang={lang} />
         ) : route.path.startsWith('/terminal') ? (
           <CardTerminalView state={state} />
         ) : route.path.startsWith('/admin') ? (

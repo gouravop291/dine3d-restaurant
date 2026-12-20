@@ -1,0 +1,85 @@
+import type { Language } from '../types';
+
+export interface Translations {
+  searchPlaceholder: string;
+  vegOnly: string;
+  inspectAndAdd: string;
+  addToCart: string;
+  placeOrder: string;
+  callWaiter: string;
+  orderReady: string;
+  collectAtCounter: string;
+  pickedUp: string;
+  snooze: string;
+  liveOrders: string;
+  dailySales: string;
+  startPrep: string;
+  markCompleted: string;
+  payNow: string;
+  tableRequests: string;
+  pairUpsells: string;
+}
+
+const DICT: Record<Language, Translations> = {
+  en: {
+    searchPlaceholder: 'Search burgers, biryani, momos, shakes...',
+    vegOnly: 'Veg Only',
+    inspectAndAdd: 'Inspect & Add',
+    addToCart: 'Add to Cart',
+    placeOrder: 'Place Order',
+    callWaiter: 'Call Waiter',
+    orderReady: 'Order Ready!',
+    collectAtCounter: 'Collect at Counter',
+    pickedUp: 'Got It / Picked Up',
+    snooze: 'Snooze',
+    liveOrders: 'Live Orders',
+    dailySales: 'Daily Sales',
+    startPrep: 'Start (In Process)',
+    markCompleted: 'Mark Completed (Buzz)',
+    payNow: 'Pay Now',
+    tableRequests: 'Table Requests',
+    pairUpsells: 'Complete Your Meal',
+  },
+  hi: {
+    searchPlaceholder: 'बर्गर, बिरयानी, मोमोज़, शेक खोजें...',
+    vegOnly: 'केवल शाकाहारी',
+    inspectAndAdd: '3D देखें और जोड़ें',
+    addToCart: 'कार्ट में जोड़ें',
+    placeOrder: 'ऑर्डर दें',
+    callWaiter: 'वेटर बुलाएँ',
+    orderReady: 'ऑर्डर तैयार है!',
+    collectAtCounter: 'काउंटर से लें',
+    pickedUp: 'मिल गया',
+    snooze: 'स्नूज़',
+    liveOrders: 'लाइव ऑर्डर',
+    dailySales: 'दैनिक बिक्री',
+    startPrep: 'शुरू करें',
+    markCompleted: 'तैयार (बज़ करें)',
+    payNow: 'बिल भरें',
+    tableRequests: 'टेबल अनुरोध',
+    pairUpsells: 'साथ में जोड़ें',
+  },
+  hinglish: {
+    searchPlaceholder: 'Burger, biryani, momos, shake search karo...',
+    vegOnly: 'Sirf Veg',
+    inspectAndAdd: '3D Dekho & Add',
+    addToCart: 'Cart mein Add',
+    placeOrder: 'Order Place Karo',
+    callWaiter: 'Waiter Bulao',
+    orderReady: 'Order Ready Hai!',
+    collectAtCounter: 'Counter se lo',
+    pickedUp: 'Mil Gaya!',
+    snooze: 'Snooze',
+    liveOrders: 'Live Orders',
+    dailySales: 'Aaj ki Sales',
+    startPrep: 'Start Prep',
+    markCompleted: 'Ready (Buzz Bhejo)',
+    payNow: 'Pay Now',
+    tableRequests: 'Table Requests',
+    pairUpsells: 'Iske Saath Try Karo',
+  },
+};
+
+export function getT(lang: Language): Translations {
+  return DICT[lang] ?? DICT.en;
+}

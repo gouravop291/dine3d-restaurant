@@ -13,6 +13,8 @@ import {
   type RestaurantSettings,
   type SyncMode,
   type TableBill,
+  type TableRequest,
+  type TableRequestType,
 } from '../types';
 import {
   calculateBillTotals,
@@ -22,8 +24,8 @@ import {
   safeStorageSet,
 } from '../utils/format';
 
-const STORAGE_KEY = 'dine3d_app_state_v1';
-const CHANNEL_NAME = 'dine3d_realtime_sync_v1';
+const STORAGE_KEY = 'dine3d_app_state_v2';
+const CHANNEL_NAME = 'dine3d_realtime_sync_v2';
 const FB_ROOT = 'dine3d';
 
 type StateListener = (state: AppState) => void;
@@ -34,6 +36,7 @@ function createInitialState(): AppState {
     menu: DEFAULT_MENU.map((m) => ({ ...m })),
     orders: [],
     bills: [],
+    tableRequests: [],
     terminalRequest: null,
   };
 }
@@ -49,6 +52,7 @@ function sanitizeState(raw: Partial<AppState> | null | undefined): AppState {
     menu: Array.isArray(raw.menu) && raw.menu.length > 0 ? raw.menu : base.menu,
     orders: Array.isArray(raw.orders) ? raw.orders : [],
     bills: Array.isArray(raw.bills) ? raw.bills : [],
+    tableRequests: Array.isArray(raw.tableRequests) ? raw.tableRequests : [],
     terminalRequest: raw.terminalRequest ?? null,
   };
 }
@@ -110,7 +114,6 @@ class SyncService {
           (snapshot) => {
             const val = snapshot.val() as Partial<Record<keyof AppState, unknown>> | null;
             if (!val) {
-              // Seed initial Firebase state once
               void set(rootRef, this.state);
               return;
             }
@@ -119,13 +122,13 @@ class SyncService {
               menu: firebaseList<MenuItem>(val.menu),
               orders: firebaseList<Order>(val.orders),
               bills: firebaseList<TableBill>(val.bills),
+              tableRequests: firebaseList<TableRequest>(val.tableRequests),
               terminalRequest: (val.terminalRequest as CardTerminalRequest | null) ?? null,
             });
             safeStorageSet(STORAGE_KEY, this.state);
             this.emit();
           },
           () => {
-            // Fallback cleanly if Firebase rules reject read
             this.mode = 'DEMO';
             this.emit();
           }
@@ -135,7 +138,6 @@ class SyncService {
       }
     }
 
-    // BroadcastChannel + storage fallback always active in DEMO mode (and for instant local echo)
     try {
       if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
         this.channel = new BroadcastChannel(CHANNEL_NAME);
@@ -161,7 +163,7 @@ class SyncService {
               this.state = sanitizeState(parsed);
               this.emit();
             } catch {
-              // Ignore malformed storage payload
+              // Ignore malformed payload
             }
           }
         });
@@ -202,22 +204,18 @@ class SyncService {
     safeStorageSet(STORAGE_KEY, next);
     if (this.mode === 'LIVE' && this.db) {
       void set(ref(this.db, FB_ROOT), next).catch(() => {
-        // Keep local copy even on transient offline state
+        // Keep local copy
       });
     } else {
       try {
         this.channel?.postMessage({ type: 'SYNC_STATE', payload: next });
       } catch {
-        // Ignore BroadcastChannel errors
+        // Ignore
       }
     }
     this.emit();
   }
 
-  /**
-   * Recalculates every order line item from canonical menu prices
-   * so tampered client totals are never trusted.
-   */
   public placeOrder(params: {
     tableNumber: number;
     cartItems: CartItem[];
@@ -285,6 +283,30 @@ class SyncService {
       bills: nextBills,
     });
     return newOrder;
+  }
+
+  public addTableRequest(tableNumber: number, type: TableRequestType): TableRequest {
+    const req: TableRequest = {
+      id: generateId('treq'),
+      tableNumber,
+      type,
+      status: 'OPEN',
+      createdAt: Date.now(),
+    };
+    this.persist({
+      ...this.state,
+      tableRequests: [req, ...this.state.tableRequests],
+    });
+    return req;
+  }
+
+  public resolveTableRequest(reqId: string): void {
+    this.persist({
+      ...this.state,
+      tableRequests: this.state.tableRequests.map((r) =>
+        r.id === reqId ? { ...r, status: 'RESOLVED' as const, resolvedAt: Date.now() } : r
+      ),
+    });
   }
 
   private syncOpenBillForTable(
@@ -365,32 +387,20 @@ class SyncService {
 
   public snoozeOrder(orderId: string, durationSeconds: number): void {
     const until = Date.now() + Math.max(5, durationSeconds) * 1000;
-    const nextOrders = this.state.orders.map((o) =>
-      o.id === orderId ? { ...o, snoozedUntil: until } : o
-    );
     this.persist({
       ...this.state,
-      orders: nextOrders,
-    });
-  }
-
-  public clearOrderSnooze(orderId: string): void {
-    const nextOrders = this.state.orders.map((o) =>
-      o.id === orderId ? { ...o, snoozedUntil: undefined } : o
-    );
-    this.persist({
-      ...this.state,
-      orders: nextOrders,
+      orders: this.state.orders.map((o) =>
+        o.id === orderId ? { ...o, snoozedUntil: until } : o
+      ),
     });
   }
 
   public setBillPaymentMethod(billId: string, method: PaymentMethod): void {
-    const nextBills = this.state.bills.map((b) =>
-      b.id === billId && b.status === 'OPEN' ? { ...b, paymentMethod: method } : b
-    );
     this.persist({
       ...this.state,
-      bills: nextBills,
+      bills: this.state.bills.map((b) =>
+        b.id === billId && b.status === 'OPEN' ? { ...b, paymentMethod: method } : b
+      ),
     });
   }
 
@@ -422,11 +432,10 @@ class SyncService {
         ? { ...o, status: 'PAID' as const, paidAt: now, billId: target.id, snoozedUntil: undefined }
         : o
     );
-    const nextBills = this.state.bills.map((b) => (b.id === target.id ? updatedBill : b));
     this.persist({
       ...this.state,
       orders: nextOrders,
-      bills: nextBills,
+      bills: this.state.bills.map((b) => (b.id === target.id ? updatedBill : b)),
     });
     return updatedBill;
   }
@@ -443,7 +452,6 @@ class SyncService {
       ...this.state.settings,
       ...partial,
     };
-    // Recompute any open bills if GST percentage changed
     const nextBills = this.state.bills.map((b) => {
       if (b.status !== 'OPEN') return b;
       const totals = calculateBillTotals(b.items, nextSettings.gstPercent);
@@ -465,12 +473,11 @@ class SyncService {
 
   public upsertMenuItem(item: MenuItem): void {
     const exists = this.state.menu.some((m) => m.id === item.id);
-    const nextMenu = exists
-      ? this.state.menu.map((m) => (m.id === item.id ? item : m))
-      : [...this.state.menu, item];
     this.persist({
       ...this.state,
-      menu: nextMenu,
+      menu: exists
+        ? this.state.menu.map((m) => (m.id === item.id ? item : m))
+        : [...this.state.menu, item],
     });
   }
 
@@ -483,8 +490,7 @@ class SyncService {
   }
 
   public resetDemoData(): void {
-    const fresh = createInitialState();
-    this.persist(fresh);
+    this.persist(createInitialState());
   }
 }
 

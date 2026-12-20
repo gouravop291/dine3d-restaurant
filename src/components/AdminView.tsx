@@ -1,20 +1,21 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
+  BarChart3,
   Lock,
   Plus,
   Printer,
+  QrCode,
   RotateCcw,
   Save,
   Settings,
   Trash2,
   UtensilsCrossed,
-  QrCode,
 } from 'lucide-react';
 import type { AppState, DishPreset, MenuCategory, MenuItem } from '../types';
 import { DISH_PRESET_OPTIONS } from '../three3d/dishes';
 import { syncService } from '../services/syncService';
-import { formatINRShort, generateId, hashPin, verifyPin } from '../utils/format';
+import { formatINR, formatINRShort, generateId, hashPin, verifyPin } from '../utils/format';
 
 interface AdminViewProps {
   state: AppState;
@@ -26,24 +27,25 @@ export function AdminView({ state }: AdminViewProps) {
   const [unlocked, setUnlocked] = useState(false);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
-  const [tab, setTab] = useState<'settings' | 'menu' | 'qr'>('settings');
+  const [tab, setTab] = useState<'analytics' | 'settings' | 'menu' | 'qr'>('analytics');
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
 
-  // Settings form state
   const [name, setName] = useState(state.settings.name);
   const [tagline, setTagline] = useState(state.settings.tagline);
   const [address, setAddress] = useState(state.settings.address);
   const [gstin, setGstin] = useState(state.settings.gstin);
   const [gstPercent, setGstPercent] = useState(String(state.settings.gstPercent));
   const [merchantUpiId, setMerchantUpiId] = useState(state.settings.merchantUpiId);
+  const [googleReviewUrl, setGoogleReviewUrl] = useState(state.settings.googleReviewUrl);
   const [defaultSnoozeSeconds, setDefaultSnoozeSeconds] = useState(
     String(state.settings.defaultSnoozeSeconds)
   );
   const [tableCount, setTableCount] = useState(String(state.settings.tableCount));
   const [soundEnabled, setSoundEnabled] = useState(state.settings.soundEnabled);
   const [newPin, setNewPin] = useState('');
+  const [newCashierPin, setNewCashierPin] = useState('');
+  const [newKitchenPin, setNewKitchenPin] = useState('');
 
-  // Menu editor form state
   const [editingId, setEditingId] = useState<string | null>(null);
   const [dishName, setDishName] = useState('');
   const [dishDesc, setDishDesc] = useState('');
@@ -53,6 +55,29 @@ export function AdminView({ state }: AdminViewProps) {
   const [dishIsVeg, setDishIsVeg] = useState(true);
   const [dishModelUrl, setDishModelUrl] = useState('');
 
+  const analytics = useMemo(() => {
+    const paid = state.bills.filter((b) => b.status === 'PAID');
+    const revenue = paid.reduce((acc, b) => acc + b.grandTotal, 0);
+    const avgBill = paid.length > 0 ? revenue / paid.length : 0;
+    const byDish = new Map<string, { name: string; qty: number; rev: number }>();
+    const byPay = { UPI: 0, CASH: 0, CARD: 0 };
+
+    for (const b of paid) {
+      byPay[b.paymentMethod] += b.grandTotal;
+      for (const item of b.items) {
+        const prev = byDish.get(item.dishId) ?? { name: item.name, qty: 0, rev: 0 };
+        prev.qty += item.quantity;
+        prev.rev += item.lineTotal;
+        byDish.set(item.dishId, prev);
+      }
+    }
+    const topDishes = Array.from(byDish.values())
+      .sort((a, b) => b.qty - a.qty)
+      .slice(0, 6);
+    const maxQty = Math.max(1, ...topDishes.map((d) => d.qty));
+    return { revenue, billsCount: paid.length, avgBill, byPay, topDishes, maxQty };
+  }, [state.bills]);
+
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
     const ok = await verifyPin(pinInput.trim(), state.settings.adminPinHash);
@@ -60,7 +85,7 @@ export function AdminView({ state }: AdminViewProps) {
       setUnlocked(true);
       setPinError('');
     } else {
-      setPinError('Incorrect PIN. Default demo PIN is 1234.');
+      setPinError('Incorrect PIN. Default Admin PIN is 1234.');
     }
   };
 
@@ -78,6 +103,7 @@ export function AdminView({ state }: AdminViewProps) {
       gstin: gstin.trim(),
       gstPercent: Math.max(0, Math.min(28, Number.parseFloat(gstPercent) || 5)),
       merchantUpiId: merchantUpiId.trim() || 'merchant@upi',
+      googleReviewUrl: googleReviewUrl.trim(),
       defaultSnoozeSeconds: Math.max(5, Number.parseInt(defaultSnoozeSeconds, 10) || 120),
       tableCount: Math.max(1, Math.min(20, Number.parseInt(tableCount, 10) || 12)),
       soundEnabled,
@@ -86,8 +112,16 @@ export function AdminView({ state }: AdminViewProps) {
       updates.adminPinHash = await hashPin(newPin.trim());
       setNewPin('');
     }
+    if (newCashierPin.trim().length >= 4) {
+      updates.cashierPinHash = await hashPin(newCashierPin.trim());
+      setNewCashierPin('');
+    }
+    if (newKitchenPin.trim().length >= 4) {
+      updates.kitchenPinHash = await hashPin(newKitchenPin.trim());
+      setNewKitchenPin('');
+    }
     syncService.updateSettings(updates);
-    flashSaved('Restaurant settings saved & synced!');
+    flashSaved('Settings & staff PINs saved!');
   };
 
   const startEditDish = (item: MenuItem) => {
@@ -171,15 +205,15 @@ export function AdminView({ state }: AdminViewProps) {
             <Lock className="h-6 w-6" />
           </div>
           <div>
-            <h1 className="text-lg font-bold text-white">Admin & Table QR Access</h1>
-            <p className="mt-1 text-xs text-slate-400">Enter PIN to manage menu, GST & QR codes</p>
+            <h1 className="text-lg font-bold text-white">Admin & Analytics Access</h1>
+            <p className="mt-1 text-xs text-slate-400">Default Admin PIN: 1234</p>
           </div>
           <input
             type="password"
             inputMode="numeric"
             value={pinInput}
             onChange={(e) => setPinInput(e.target.value)}
-            placeholder="PIN (default 1234)"
+            placeholder="PIN (1234)"
             className="w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-4 py-3 text-center text-lg font-bold tracking-[0.35em] text-white focus:border-amber-500 focus:outline-none"
           />
           {pinError && <p className="text-xs text-rose-400">{pinError}</p>}
@@ -196,17 +230,28 @@ export function AdminView({ state }: AdminViewProps) {
 
   return (
     <div className="mx-auto max-w-5xl px-4 py-5 pb-16 space-y-5">
-      {/* Header & Tab Pills */}
       <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-[#141922] p-4">
         <div>
-          <h1 className="text-xl font-bold text-white">Admin, Menu & Table QR Studio</h1>
-          <p className="text-xs text-slate-400">Changes sync immediately to all tables & cashier</p>
+          <h1 className="text-xl font-bold text-white">Admin, Analytics & QR Studio</h1>
+          <p className="text-xs text-slate-400">Manage revenue insights, staff PINs, menu & table QR sheets</p>
         </div>
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
+            onClick={() => setTab('analytics')}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold cursor-pointer ${
+              tab === 'analytics'
+                ? 'bg-amber-500 text-slate-950'
+                : 'border border-slate-700 bg-slate-900 text-slate-300'
+            }`}
+          >
+            <BarChart3 className="h-3.5 w-3.5" />
+            Analytics
+          </button>
+          <button
+            type="button"
             onClick={() => setTab('settings')}
-            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold cursor-pointer ${
               tab === 'settings'
                 ? 'bg-amber-500 text-slate-950'
                 : 'border border-slate-700 bg-slate-900 text-slate-300'
@@ -218,7 +263,7 @@ export function AdminView({ state }: AdminViewProps) {
           <button
             type="button"
             onClick={() => setTab('menu')}
-            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold cursor-pointer ${
               tab === 'menu'
                 ? 'bg-amber-500 text-slate-950'
                 : 'border border-slate-700 bg-slate-900 text-slate-300'
@@ -230,14 +275,14 @@ export function AdminView({ state }: AdminViewProps) {
           <button
             type="button"
             onClick={() => setTab('qr')}
-            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold cursor-pointer ${
               tab === 'qr'
                 ? 'bg-amber-500 text-slate-950'
                 : 'border border-slate-700 bg-slate-900 text-slate-300'
             }`}
           >
             <QrCode className="h-3.5 w-3.5" />
-            Table QR Stickers
+            QR Stickers
           </button>
         </div>
       </div>
@@ -245,6 +290,89 @@ export function AdminView({ state }: AdminViewProps) {
       {savedMsg && (
         <div className="no-print rounded-xl border border-emerald-500/40 bg-emerald-950/50 px-4 py-2.5 text-xs font-semibold text-emerald-300">
           {savedMsg}
+        </div>
+      )}
+
+      {/* ANALYTICS & BESTSELLERS TAB */}
+      {tab === 'analytics' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="rounded-2xl border border-slate-800 bg-[#141922] p-4">
+              <p className="text-xs text-slate-400">Total Revenue</p>
+              <p className="mt-1 text-2xl font-bold text-amber-400 tabular-nums">
+                {formatINR(analytics.revenue)}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-slate-800 bg-[#141922] p-4">
+              <p className="text-xs text-slate-400">Settled Bills</p>
+              <p className="mt-1 text-2xl font-bold text-white tabular-nums">
+                {analytics.billsCount}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-slate-800 bg-[#141922] p-4">
+              <p className="text-xs text-slate-400">Avg Bill Value</p>
+              <p className="mt-1 text-2xl font-bold text-emerald-400 tabular-nums">
+                {formatINR(analytics.avgBill)}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-slate-800 bg-[#141922] p-4">
+              <p className="text-xs text-slate-400">Active Waiter Calls</p>
+              <p className="mt-1 text-2xl font-bold text-sky-400 tabular-nums">
+                {state.tableRequests.filter((r) => r.status === 'OPEN').length}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="rounded-2xl border border-slate-800 bg-[#141922] p-5 space-y-3">
+              <h2 className="text-sm font-bold text-white">Top-Selling 3D Dishes</h2>
+              {analytics.topDishes.length === 0 ? (
+                <p className="text-xs text-slate-500">Settle orders to see bestseller rankings.</p>
+              ) : (
+                <div className="space-y-3">
+                  {analytics.topDishes.map((d) => (
+                    <div key={d.name} className="space-y-1">
+                      <div className="flex justify-between text-xs">
+                        <span className="font-medium text-slate-200">{d.name}</span>
+                        <span className="tabular-nums text-amber-300">
+                          {d.qty} sold · {formatINRShort(d.rev)}
+                        </span>
+                      </div>
+                      <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-amber-500"
+                          style={{ width: `${(d.qty / analytics.maxQty) * 100}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-2xl border border-slate-800 bg-[#141922] p-5 space-y-3">
+              <h2 className="text-sm font-bold text-white">Payment Split</h2>
+              {(['UPI', 'CASH', 'CARD'] as const).map((m) => {
+                const val = analytics.byPay[m];
+                const pct = analytics.revenue > 0 ? (val / analytics.revenue) * 100 : 0;
+                const color =
+                  m === 'UPI' ? 'bg-emerald-500' : m === 'CASH' ? 'bg-sky-500' : 'bg-purple-500';
+                return (
+                  <div key={m} className="space-y-1">
+                    <div className="flex justify-between text-xs">
+                      <span className="font-semibold text-slate-200">{m}</span>
+                      <span className="tabular-nums text-slate-300">
+                        {formatINR(val)} ({pct.toFixed(0)}%)
+                      </span>
+                    </div>
+                    <div className="h-2.5 rounded-full bg-slate-800 overflow-hidden">
+                      <div className={`h-full rounded-full ${color}`} style={{ width: `${pct}%` }} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         </div>
       )}
 
@@ -280,16 +408,23 @@ export function AdminView({ state }: AdminViewProps) {
               />
             </div>
             <div>
-              <label className="text-xs font-semibold text-slate-400">Merchant UPI ID (Real QR)</label>
+              <label className="text-xs font-semibold text-slate-400">Merchant UPI ID</label>
               <input
                 value={merchantUpiId}
                 onChange={(e) => setMerchantUpiId(e.target.value)}
-                placeholder="yourshop@upi"
                 className="mt-1 w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2.5 text-sm text-white font-mono"
               />
             </div>
             <div>
-              <label className="text-xs font-semibold text-slate-400">GSTIN (Optional)</label>
+              <label className="text-xs font-semibold text-slate-400">Google Maps Review URL (WhatsApp Receipt)</label>
+              <input
+                value={googleReviewUrl}
+                onChange={(e) => setGoogleReviewUrl(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2.5 text-sm text-white"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-slate-400">GSTIN</label>
               <input
                 value={gstin}
                 onChange={(e) => setGstin(e.target.value)}
@@ -307,9 +442,7 @@ export function AdminView({ state }: AdminViewProps) {
               />
             </div>
             <div>
-              <label className="text-xs font-semibold text-slate-400">
-                Default Snooze Duration (Seconds)
-              </label>
+              <label className="text-xs font-semibold text-slate-400">Default Snooze (Seconds)</label>
               <input
                 type="number"
                 min={5}
@@ -330,15 +463,32 @@ export function AdminView({ state }: AdminViewProps) {
               />
             </div>
             <div>
-              <label className="text-xs font-semibold text-slate-400">
-                Change Admin PIN (Optional)
-              </label>
+              <label className="text-xs font-semibold text-slate-400">Admin PIN (default 1234)</label>
               <input
                 type="password"
-                inputMode="numeric"
                 value={newPin}
                 onChange={(e) => setNewPin(e.target.value)}
-                placeholder="New 4+ digit PIN"
+                placeholder="New Admin PIN"
+                className="mt-1 w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2.5 text-sm text-white"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-slate-400">Cashier PIN (default 2222)</label>
+              <input
+                type="password"
+                value={newCashierPin}
+                onChange={(e) => setNewCashierPin(e.target.value)}
+                placeholder="New Cashier PIN"
+                className="mt-1 w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2.5 text-sm text-white"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-slate-400">Kitchen PIN (default 3333)</label>
+              <input
+                type="password"
+                value={newKitchenPin}
+                onChange={(e) => setNewKitchenPin(e.target.value)}
+                placeholder="New Kitchen PIN"
                 className="mt-1 w-full rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2.5 text-sm text-white"
               />
             </div>
@@ -361,14 +511,14 @@ export function AdminView({ state }: AdminViewProps) {
                 syncService.resetDemoData();
                 flashSaved('Demo data reset to defaults.');
               }}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-xs font-bold text-rose-300 hover:bg-rose-500/20 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-xs font-bold text-rose-300 cursor-pointer"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               Reset Demo Data
             </button>
             <button
               type="submit"
-              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-5 py-2.5 text-xs font-extrabold text-slate-950 hover:bg-amber-400 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-5 py-2.5 text-xs font-extrabold text-slate-950 cursor-pointer"
             >
               <Save className="h-4 w-4" />
               Save Settings
@@ -429,7 +579,7 @@ export function AdminView({ state }: AdminViewProps) {
               <input
                 value={dishModelUrl}
                 onChange={(e) => setDishModelUrl(e.target.value)}
-                placeholder="Optional custom .glb URL"
+                placeholder="Optional AR .glb URL"
                 className="rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2 text-xs text-white"
               />
               <label className="flex items-center gap-2 rounded-xl border border-slate-700 bg-[#0C0F14] px-3 py-2 text-xs text-slate-300 cursor-pointer">
